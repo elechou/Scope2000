@@ -611,7 +611,7 @@ pub fn show_variable_map(
                 ui.painter().hline(
                     rect.x_range(),
                     rect.bottom(),
-                    egui::Stroke::new(2.0, theme::DROP_TARGET_STROKE),
+                    egui::Stroke::new(2.0_f32, theme::DROP_TARGET_STROKE),
                 );
             }
         }
@@ -683,7 +683,7 @@ pub fn show_variable_map(
                             painter.hline(
                                 rect.x_range(),
                                 line_y,
-                                egui::Stroke::new(2.0, theme::DROP_TARGET_STROKE),
+                                egui::Stroke::new(2.0_f32, theme::DROP_TARGET_STROKE),
                             );
                             if let Some(payload) = resp.dnd_release_payload::<VarDragPayload>() {
                                 let target_pos = if insert_above { pos } else { pos + 1 };
@@ -719,7 +719,7 @@ pub fn show_variable_map(
         ui.painter().hline(
             pinned_section_rect.x_range(),
             pinned_section_rect.bottom(),
-            egui::Stroke::new(2.0, theme::DROP_TARGET_STROKE),
+            egui::Stroke::new(2.0_f32, theme::DROP_TARGET_STROKE),
         );
         if ui.ctx().input(|input| input.pointer.any_released())
             && let Some(payload) = egui::DragAndDrop::take_payload::<VarDragPayload>(ui.ctx())
@@ -778,7 +778,7 @@ pub fn show_variable_map(
     ui.painter().hline(
         bar_rect.x_range(),
         bar_rect.center().y,
-        egui::Stroke::new(1.0, bar_color),
+        egui::Stroke::new(1.0_f32, bar_color),
     );
     if bar_resp.dragged() {
         let new_top = (top_h + bar_resp.drag_delta().y).clamp(min_h, avail - min_h);
@@ -902,7 +902,7 @@ fn variable_map_trash_drop(
         if trash_active { 0.42 } else { 0.16 },
     );
     let stroke = egui::Stroke::new(
-        1.0,
+        1.0_f32,
         if trash_active {
             theme::RED
         } else {
@@ -915,7 +915,7 @@ fn variable_map_trash_drop(
         painter.rect_stroke(
             trash_rect.expand(2.0),
             radius + egui::CornerRadius::same(2),
-            egui::Stroke::new(1.0, theme::RED.gamma_multiply(0.30)),
+            egui::Stroke::new(1.0_f32, theme::RED.gamma_multiply(0.30)),
             egui::StrokeKind::Outside,
         );
     }
@@ -1293,7 +1293,7 @@ pub fn show_variables(
                     painter.hline(
                         rect.x_range(),
                         line_y,
-                        egui::Stroke::new(2.0, theme::DROP_TARGET_STROKE),
+                        egui::Stroke::new(2.0_f32, theme::DROP_TARGET_STROKE),
                     );
                     if let Some(payload) = row_resp.dnd_release_payload::<VarDragPayload>() {
                         let target_pos = if insert_above { i } else { i + 1 };
@@ -1359,7 +1359,7 @@ pub fn show_variables(
         ui.painter().hline(
             section_rect.x_range(),
             section_rect.bottom(),
-            egui::Stroke::new(2.0, theme::DROP_TARGET_STROKE),
+            egui::Stroke::new(2.0_f32, theme::DROP_TARGET_STROKE),
         );
 
         if ui.ctx().input(|input| input.pointer.any_released())

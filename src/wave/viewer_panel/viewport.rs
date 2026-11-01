@@ -118,7 +118,7 @@ pub fn show_viewport(
                 dnd::DragSurface::WaveLayout,
             ));
         }
-        let stroke = egui::Stroke::new(2.0, theme::DROP_TARGET_STROKE);
+        let stroke = egui::Stroke::new(2.0_f32, theme::DROP_TARGET_STROKE);
         painter.rect_stroke(rect, 0.0, stroke, egui::StrokeKind::Inside);
         painter.rect_filled(
             rect.shrink(2.0),
@@ -157,7 +157,7 @@ pub fn show_viewport(
         };
         let pill_frame = egui::Frame {
             fill,
-            stroke: egui::Stroke::new(1.0, stroke_color),
+            stroke: egui::Stroke::new(1.0_f32, stroke_color),
             corner_radius: egui::CornerRadius::same(2),
             inner_margin: egui::Margin {
                 left: 6,

@@ -1099,7 +1099,7 @@ fn show_project_manager_splitter(ui: &mut egui::Ui) -> f32 {
     ui.painter().vline(
         handle_rect.center().x,
         handle_rect.y_range(),
-        egui::Stroke::new(1.0, color),
+        egui::Stroke::new(1.0_f32, color),
     );
     if response.dragged() {
         response.drag_delta().x

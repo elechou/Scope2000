@@ -102,7 +102,7 @@ pub fn color_swatch_at(
         rect,
         3.0,
         color,
-        egui::Stroke::new(1.0, stroke_color),
+        egui::Stroke::new(1.0_f32, stroke_color),
         egui::StrokeKind::Inside,
     );
 }
@@ -221,7 +221,7 @@ pub fn apply_theme(ctx: &egui::Context) {
 
     // ---- Selection ----
     visuals.selection.bg_fill = SELECT_BG;
-    visuals.selection.stroke = Stroke::new(2.0, SELECT_STROKE);
+    visuals.selection.stroke = Stroke::new(2.0_f32, SELECT_STROKE);
 
     // ---- Shadows ----
     let shadow = egui::Shadow {
@@ -250,22 +250,22 @@ pub fn apply_theme(ctx: &egui::Context) {
     // Non-interactive (labels, separators)
     visuals.widgets.noninteractive.bg_fill = BG_BODY;
     visuals.widgets.noninteractive.weak_bg_fill = BG_BODY;
-    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, SEPARATOR);
-    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, TEXT_SUBDUED);
+    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, SEPARATOR);
+    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT_SUBDUED);
     visuals.widgets.noninteractive.corner_radius = egui::CornerRadius::same(6);
 
     // Inactive (buttons at rest)
     visuals.widgets.inactive.bg_fill = WIDGET_BG;
     visuals.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
     visuals.widgets.inactive.bg_stroke = Stroke::NONE;
-    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, TEXT_DEFAULT);
+    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT_DEFAULT);
     visuals.widgets.inactive.corner_radius = egui::CornerRadius::same(6);
 
     // Hovered
     visuals.widgets.hovered.bg_fill = WIDGET_HOVER;
     visuals.widgets.hovered.weak_bg_fill = WIDGET_HOVER;
     visuals.widgets.hovered.bg_stroke = Stroke::NONE;
-    visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, TEXT_STRONG);
+    visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, TEXT_STRONG);
     visuals.widgets.hovered.expansion = 0.0;
     visuals.widgets.hovered.corner_radius = egui::CornerRadius::same(6);
 
@@ -273,7 +273,7 @@ pub fn apply_theme(ctx: &egui::Context) {
     visuals.widgets.active.bg_fill = WIDGET_ACTIVE;
     visuals.widgets.active.weak_bg_fill = WIDGET_ACTIVE;
     visuals.widgets.active.bg_stroke = Stroke::NONE;
-    visuals.widgets.active.fg_stroke = Stroke::new(2.0, TEXT_STRONG);
+    visuals.widgets.active.fg_stroke = Stroke::new(2.0_f32, TEXT_STRONG);
     visuals.widgets.active.expansion = 0.0;
     visuals.widgets.active.corner_radius = egui::CornerRadius::same(6);
 
@@ -281,7 +281,7 @@ pub fn apply_theme(ctx: &egui::Context) {
     visuals.widgets.open.bg_fill = WIDGET_HOVER;
     visuals.widgets.open.weak_bg_fill = WIDGET_HOVER;
     visuals.widgets.open.bg_stroke = Stroke::NONE;
-    visuals.widgets.open.fg_stroke = Stroke::new(1.0, TEXT_STRONG);
+    visuals.widgets.open.fg_stroke = Stroke::new(1.0_f32, TEXT_STRONG);
     visuals.widgets.open.expansion = 0.0;
     visuals.widgets.open.corner_radius = egui::CornerRadius::same(6);
 

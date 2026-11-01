@@ -283,7 +283,7 @@ impl<'a> MyTilesDelegate<'a> {
                                 .id(trigger_item_id)
                                 .color(theme::YELLOW)
                                 .style(LineStyle::dashed_dense())
-                                .width(1.0)
+                                .width(1.0_f32)
                                 .allow_hover(false),
                         );
                     }

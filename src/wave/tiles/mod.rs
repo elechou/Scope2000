@@ -82,7 +82,7 @@ impl<'a> egui_tiles::Behavior<ViewPane> for MyTilesDelegate<'a> {
         painter.rect_stroke(
             rect,
             0.0,
-            Stroke::new(1.0, theme::SEPARATOR),
+            Stroke::new(1.0_f32, theme::SEPARATOR),
             egui::StrokeKind::Inside,
         );
     }
@@ -102,7 +102,7 @@ impl<'a> egui_tiles::Behavior<ViewPane> for MyTilesDelegate<'a> {
     }
 
     fn tab_bar_hline_stroke(&self, _visuals: &egui::Visuals) -> Stroke {
-        Stroke::new(1.0, theme::SEPARATOR)
+        Stroke::new(1.0_f32, theme::SEPARATOR)
     }
 
     fn tab_title_spacing(&self, _visuals: &egui::Visuals) -> f32 {
@@ -291,7 +291,7 @@ impl<'a> egui_tiles::Behavior<ViewPane> for MyTilesDelegate<'a> {
     }
 
     fn drag_preview_stroke(&self, _visuals: &egui::Visuals) -> Stroke {
-        Stroke::new(2.0, theme::SELECT_STROKE)
+        Stroke::new(2.0_f32, theme::SELECT_STROKE)
     }
 
     fn drag_preview_color(&self, _visuals: &egui::Visuals) -> Color32 {

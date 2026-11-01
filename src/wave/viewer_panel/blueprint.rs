@@ -343,7 +343,7 @@ pub fn show_blueprint(
                         ui.painter().hline(
                             rect.x_range(),
                             line_y,
-                            egui::Stroke::new(2.0, theme::DROP_TARGET_STROKE),
+                            egui::Stroke::new(2.0_f32, theme::DROP_TARGET_STROKE),
                         );
                     }
                 }
@@ -638,7 +638,7 @@ pub fn show_blueprint(
                                     ui.painter().hline(
                                         rect.x_range(),
                                         line_y,
-                                        egui::Stroke::new(2.0, theme::DROP_TARGET_STROKE),
+                                        egui::Stroke::new(2.0_f32, theme::DROP_TARGET_STROKE),
                                     );
                                 }
                             }
