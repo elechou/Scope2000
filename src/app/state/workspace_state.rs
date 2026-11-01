@@ -7,6 +7,7 @@ use crate::app::state::VARMAP_SPLIT_DEFAULT;
 use crate::wave::{AcquisitionSettings, WaveControlSettings};
 
 use super::hardware_state::DEFAULT_SERIAL_BAUD;
+use super::voltage_protect_state::VoltageProtectConfig;
 
 pub(crate) const WORKSPACE_AUTOSAVE_DEBOUNCE: Duration = Duration::from_secs(2);
 
@@ -65,6 +66,8 @@ pub(crate) struct AppConfig {
     pub baud: u32,
     pub last_project_name: Option<String>,
     pub legacy_migration_complete: bool,
+    /// Global so the Start interlock never silently changes with the project.
+    pub voltage_protect: VoltageProtectConfig,
     /// Compatibility field for the pre-project app.toml format.
     #[serde(rename = "workspace", skip_serializing_if = "Option::is_none")]
     pub legacy_workspace: Option<WorkspaceState>,
@@ -78,6 +81,7 @@ impl Default for AppConfig {
             baud: DEFAULT_SERIAL_BAUD,
             last_project_name: None,
             legacy_migration_complete: false,
+            voltage_protect: VoltageProtectConfig::default(),
             legacy_workspace: None,
         }
     }
@@ -256,6 +260,31 @@ var_name = "control_ticks"
 
         assert!(!text.contains("[workspace]"));
         assert!(text.contains("last_project_name = \"demo\""));
+    }
+
+    #[test]
+    fn app_config_without_voltage_protect_keeps_it_disabled() {
+        let config: AppConfig = toml::from_str("port = \"/dev/test\"\n").unwrap();
+
+        assert_eq!(config.voltage_protect, VoltageProtectConfig::default());
+        assert!(!config.voltage_protect.enabled);
+    }
+
+    #[test]
+    fn app_config_round_trips_voltage_protect() {
+        let config = AppConfig {
+            voltage_protect: VoltageProtectConfig {
+                enabled: true,
+                min_voltage: 24.5,
+                max_voltage: 52.0,
+            },
+            ..AppConfig::default()
+        };
+
+        let text = toml::to_string_pretty(&config).unwrap();
+        let restored: AppConfig = toml::from_str(&text).unwrap();
+
+        assert_eq!(restored.voltage_protect, config.voltage_protect);
     }
 
     #[test]

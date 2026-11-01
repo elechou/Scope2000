@@ -1,8 +1,9 @@
 use eframe::egui;
 
 use crate::app::state::{
-    CalibrationHealthLevel, CalibrationSnapshot, HardwareState, UiState, UpdateCheckStatus,
-    applied_source_label, cal_result_label, cal_state_label, store_result_label,
+    CalibrationHealthLevel, CalibrationSnapshot, DcVoltageSnapshot, HardwareState, UiState,
+    UpdateCheckStatus, VOLTAGE_PROTECT_LIMIT_MAX, VoltageProtectConfig, applied_source_label,
+    cal_result_label, cal_state_label, store_result_label,
 };
 use crate::source::v2k::transport;
 use crate::source::{command_result_text, fault_code_text, fault_source};
@@ -112,6 +113,98 @@ pub fn show_connection_settings(
         ui_state.show_connection_settings = false;
     }
     connect_clicked
+}
+
+/// Voltage Protect settings opened from the Settings menu. Edits the draft in
+/// `UiState` and returns the configuration only when the user applies it.
+pub fn show_voltage_protect_settings(
+    ui: &egui::Ui,
+    ui_state: &mut UiState,
+    dc_voltage: DcVoltageSnapshot,
+) -> Option<VoltageProtectConfig> {
+    let draft = ui_state.voltage_protect_draft.as_mut()?;
+
+    let mut applied = None;
+    let mut cancelled = false;
+    egui::Modal::new("voltage_protect_modal".into()).show(ui.ctx(), |ui| {
+        ui.set_width(340.0);
+        ui.add_space(8.0);
+        theme::modal_title(ui, "Voltage Protect");
+        ui.add_space(4.0);
+        ui.label(
+            egui::RichText::new(
+                "User system Start is available only while DC 1 and DC 2 both read \
+                 between the min and max voltage.",
+            )
+            .color(theme::TEXT_SUBDUED),
+        );
+        ui.add_space(10.0);
+
+        ui.checkbox(&mut draft.enabled, "Enable Voltage Protect");
+        ui.add_space(6.0);
+        ui.add_enabled_ui(draft.enabled, |ui| {
+            egui::Grid::new("voltage_protect_limits")
+                .num_columns(2)
+                .spacing([12.0, 6.0])
+                .show(ui, |ui| {
+                    ui.label("Min voltage");
+                    ui.add(voltage_limit_drag(&mut draft.min_voltage));
+                    ui.end_row();
+                    ui.label("Max voltage");
+                    ui.add(voltage_limit_drag(&mut draft.max_voltage));
+                    ui.end_row();
+                });
+        });
+        let range_error = draft.range_error();
+        if let Some(error) = range_error {
+            ui.colored_label(theme::RED, error);
+        }
+
+        ui.add_space(8.0);
+        ui.label(egui::RichText::new("Measured").strong());
+        for (label, voltage) in dc_voltage.channels() {
+            let (text, color) = match voltage {
+                None => (format!("{label}: unavailable"), theme::TEXT_SUBDUED),
+                Some(voltage) if range_error.is_some() => {
+                    (format!("{label}: {voltage:.2} V"), theme::TEXT_SUBDUED)
+                }
+                Some(voltage) if draft.contains(voltage) => {
+                    (format!("{label}: {voltage:.2} V (in range)"), theme::GREEN)
+                }
+                Some(voltage) => (
+                    format!("{label}: {voltage:.2} V (out of range)"),
+                    theme::RED,
+                ),
+            };
+            ui.colored_label(color, text);
+        }
+
+        ui.add_space(12.0);
+        ui.horizontal(|ui| {
+            ui.add_enabled_ui(range_error.is_none(), |ui| {
+                if theme::modal_button(ui, "Apply", theme::GREEN) {
+                    applied = Some(*draft);
+                }
+            });
+            if theme::modal_button(ui, "Cancel", theme::WIDGET_BG) {
+                cancelled = true;
+            }
+        });
+        ui.add_space(4.0);
+    });
+
+    if applied.is_some() || cancelled {
+        ui_state.voltage_protect_draft = None;
+    }
+    applied
+}
+
+fn voltage_limit_drag(value: &mut f64) -> egui::DragValue<'_> {
+    egui::DragValue::new(value)
+        .speed(0.1)
+        .range(0.0..=VOLTAGE_PROTECT_LIMIT_MAX)
+        .fixed_decimals(1)
+        .suffix(" V")
 }
 
 fn refresh_serial_ports(hardware: &mut HardwareState) {

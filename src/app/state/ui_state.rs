@@ -1,3 +1,5 @@
+use super::voltage_protect_state::VoltageProtectConfig;
+
 pub(crate) struct UiState {
     pub source_filter: String,
     pub stop_warning_action: Option<&'static str>,
@@ -9,6 +11,8 @@ pub(crate) struct UiState {
     pub show_device_info_window: bool,
     pub show_current_sensor_calibration: bool,
     pub show_about_window: bool,
+    /// Draft edited by the open Voltage Protect dialog; `None` when closed.
+    pub voltage_protect_draft: Option<VoltageProtectConfig>,
     pub varmap_split: f32,
     pub varmap_continuous_refresh: bool,
     pub data_panel_width: Option<f32>,
@@ -32,6 +36,7 @@ impl Default for UiState {
             show_device_info_window: false,
             show_current_sensor_calibration: false,
             show_about_window: false,
+            voltage_protect_draft: None,
             varmap_split: VARMAP_SPLIT_DEFAULT,
             varmap_continuous_refresh: true,
             data_panel_width: None,

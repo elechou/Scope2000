@@ -192,10 +192,12 @@ impl ScopeApp {
         let can_send_system_command = self.hardware.connected
             && self.has_capability(CAP_SYSTEM_CMD)
             && !system_command_pending;
+        let voltage_protect_block_reason = self.voltage_protect_start_block_reason();
         let can_start = can_send_system_command
             && self.project_policy().system_start
             && matches!(system_state, Some(SystemState::Idle))
-            && self.current_zeroing_start_ready();
+            && self.current_zeroing_start_ready()
+            && voltage_protect_block_reason.is_none();
         let can_stop =
             can_send_system_command && matches!(system_state, Some(SystemState::Running));
 
@@ -233,6 +235,12 @@ impl ScopeApp {
             ui.colored_label(theme::TEXT_SUBDUED, text);
         }
         if let Some(reason) = self.current_zeroing_start_block_reason()
+            && can_send_system_command
+            && matches!(system_state, Some(SystemState::Idle))
+        {
+            ui.colored_label(theme::YELLOW, reason);
+        }
+        if let Some(reason) = voltage_protect_block_reason
             && can_send_system_command
             && matches!(system_state, Some(SystemState::Idle))
         {
@@ -418,6 +426,9 @@ impl ScopeApp {
                 self.viewport.reset_layout();
                 self.log.push(LogLevel::Info, "Layout reset".to_owned());
             }
+            crate::ui::menu_bar::MenuAction::VoltageProtect => {
+                self.ui.voltage_protect_draft = Some(self.config.voltage_protect);
+            }
         }
     }
 }
@@ -561,6 +572,11 @@ impl eframe::App for ScopeApp {
         }
         let calibration_snapshot = self.current_sensor_calibration_snapshot();
         let dc_voltage_snapshot = self.dc_voltage_snapshot();
+        if let Some(config) =
+            crate::ui::modals::show_voltage_protect_settings(ui, &mut self.ui, dc_voltage_snapshot)
+        {
+            self.apply_voltage_protect(config);
+        }
         if let Some(action) = crate::ui::status_bar::show(
             ui,
             &mut self.hardware,

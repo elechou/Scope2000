@@ -11,6 +11,7 @@ pub enum MenuAction {
     ExportConfiguration,
     SaveWorkspace,
     ResetLayout,
+    VoltageProtect,
 }
 
 /// Show the top menu bar and dock toggles.
@@ -86,6 +87,10 @@ pub fn show(
                         .clicked()
                     {
                         ui_state.show_connection_settings = true;
+                        ui.close_kind(egui::UiKind::Menu);
+                    }
+                    if ui.button("Voltage Protect").clicked() {
+                        action = Some(MenuAction::VoltageProtect);
                         ui.close_kind(egui::UiKind::Menu);
                     }
                 });

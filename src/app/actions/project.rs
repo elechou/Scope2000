@@ -30,6 +30,10 @@ impl ScopeApp {
             self.log.push(LogLevel::Warn, reason.to_owned());
             return;
         }
+        if let Some(reason) = self.voltage_protect_start_block_reason() {
+            self.log.push(LogLevel::Warn, reason);
+            return;
+        }
         self.send_system_command(SystemCommand::Start);
     }
 

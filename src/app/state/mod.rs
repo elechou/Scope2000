@@ -12,6 +12,8 @@ mod ui_state;
 mod update_state;
 #[path = "viewport_state.rs"]
 mod viewport_state;
+#[path = "voltage_protect_state.rs"]
+mod voltage_protect_state;
 #[path = "workspace_state.rs"]
 mod workspace_state;
 
@@ -33,6 +35,7 @@ pub(crate) use self::{
     ui_state::{UiState, VARMAP_SPLIT_DEFAULT},
     update_state::{ReleaseUpdate, UpdateCheckState, UpdateCheckStatus},
     viewport_state::ViewportState,
+    voltage_protect_state::{VOLTAGE_PROTECT_LIMIT_MAX, VoltageProtectConfig},
     workspace_state::{
         AppConfig, CsvExportConfig, WORKSPACE_AUTOSAVE_DEBOUNCE, WatchRef, WorkspaceAutosaveState,
         WorkspaceState,

@@ -10,4 +10,8 @@ impl DcVoltageSnapshot {
             .into_iter()
             .any(|voltage| voltage.is_none_or(|voltage| !voltage.is_finite() || voltage < 10.0))
     }
+
+    pub fn channels(self) -> [(&'static str, Option<f64>); 2] {
+        [("DC 1", self.dc1), ("DC 2", self.dc2)]
+    }
 }

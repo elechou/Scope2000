@@ -4,7 +4,7 @@ use crate::app::ScopeApp;
 use crate::app::state::{
     CALIBRATION_READ_NAMES, CALIBRATION_READ_PERIOD, CALIBRATION_STATUS_READ_NAMES,
     CALIBRATION_STATUS_READ_PERIOD, CalibrationGate, CalibrationGateInput, CalibrationSnapshot,
-    DcVoltageSnapshot, calibration_gate,
+    DcVoltageSnapshot, VoltageProtectConfig, calibration_gate,
 };
 use crate::console::LogLevel;
 use crate::source::{
@@ -226,6 +226,31 @@ impl ScopeApp {
             None
         } else {
             Some("Start requires Current Zeroing ready")
+        }
+    }
+
+    pub(in crate::app) fn voltage_protect_start_block_reason(&self) -> Option<String> {
+        self.config
+            .voltage_protect
+            .start_block_reason(self.dc_voltage_snapshot())
+    }
+
+    pub(in crate::app) fn apply_voltage_protect(&mut self, config: VoltageProtectConfig) {
+        self.config.voltage_protect = config;
+        let message = if config.enabled {
+            format!(
+                "Voltage Protect enabled: {:.1}–{:.1} V",
+                config.min_voltage, config.max_voltage
+            )
+        } else {
+            "Voltage Protect disabled".to_owned()
+        };
+        self.log.push(LogLevel::Notice, message);
+        if let Err(error) = self.config.save() {
+            self.log.push(
+                LogLevel::Warn,
+                format!("Failed to save application settings: {error}"),
+            );
         }
     }
 
@@ -830,6 +855,48 @@ mod tests {
         );
         harness.app.start_system();
         assert!(harness.commands.try_recv().is_err());
+    }
+
+    #[test]
+    fn start_system_requires_dc_voltages_inside_voltage_protect_range() {
+        let mut harness = test_harness(None);
+        harness.app.hardware.info.as_mut().unwrap().capabilities |= CAP_SYSTEM_CMD;
+        harness.app.inspector.set_descriptors(vec![
+            descriptor("v2k_adc.voltage.vt1"),
+            descriptor("v2k_adc.voltage.vt2"),
+        ]);
+        harness.app.inspector.values = vec![Some(48.0), Some(48.0)];
+        harness.app.config.voltage_protect = VoltageProtectConfig {
+            enabled: true,
+            min_voltage: 20.0,
+            max_voltage: 60.0,
+        };
+
+        assert_eq!(harness.app.voltage_protect_start_block_reason(), None);
+        harness.app.start_system();
+        assert!(matches!(
+            harness.commands.try_recv().unwrap(),
+            SourceCommand::SystemCommand(SystemCommand::Start)
+        ));
+
+        harness.app.hardware.clear_system_command_state();
+        harness.app.inspector.values[1] = Some(65.0);
+        assert!(harness.app.voltage_protect_start_block_reason().is_some());
+        harness.app.start_system();
+        assert!(harness.commands.try_recv().is_err());
+
+        harness.app.inspector.values[1] = None;
+        assert!(harness.app.voltage_protect_start_block_reason().is_some());
+        harness.app.start_system();
+        assert!(harness.commands.try_recv().is_err());
+
+        harness.app.config.voltage_protect.enabled = false;
+        assert_eq!(harness.app.voltage_protect_start_block_reason(), None);
+        harness.app.start_system();
+        assert!(matches!(
+            harness.commands.try_recv().unwrap(),
+            SourceCommand::SystemCommand(SystemCommand::Start)
+        ));
     }
 
     #[test]
