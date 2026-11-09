@@ -21,7 +21,7 @@ pub struct OverwritePending {
 pub struct CsvState {
     /// Quick Snapshot output directory (persisted in workspace.toml).
     pub snapshot_dir: String,
-    /// Filename template, e.g. `"wave_{$DateTime}"` (persisted).
+    /// Filename template, e.g. `"wave_${DateTime}"` (persisted).
     pub filename_template: String,
     /// When true, "Save Data" uses ultra-fast snapshot instead of file dialog.
     pub ultra_fast: bool,
@@ -44,7 +44,7 @@ impl Default for CsvState {
     fn default() -> Self {
         Self {
             snapshot_dir: String::new(),
-            filename_template: "wave_{$DateTime}".to_string(),
+            filename_template: "wave_${DateTime}".to_string(),
             ultra_fast: false,
             save_with_screenshot: false,
             show_settings: false,

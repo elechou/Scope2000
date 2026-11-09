@@ -46,7 +46,7 @@ pub fn show(
     egui::Panel::bottom("status_bar")
         .frame(theme::status_bar_frame())
         .show_separator_line(false)
-        .show_inside(ui, |ui| {
+        .show(ui, |ui| {
             ui.horizontal(|ui| {
                 // Plug icon button (connect/disconnect) -- disabled while connecting
                 let is_connecting = hardware.connecting;

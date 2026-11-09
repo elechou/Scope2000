@@ -322,7 +322,7 @@ const SYSTEM_HEADER_COS_30: f32 = 0.866_025_4;
 const SYSTEM_HEADER_SIN_30: f32 = 0.5;
 
 /// Pre-advance the expansion animation for an egui `Panel` at 2x speed.
-/// Call this just before `Panel::...show_animated_inside(...)` — egui's
+/// Call this just before `Panel::...show_collapsible(...)` — egui's
 /// internal `animate_bool_responsive` will then see ~zero elapsed time
 /// and leave our advanced value alone. Hovers and other animations keep
 /// the default `animation_time`.

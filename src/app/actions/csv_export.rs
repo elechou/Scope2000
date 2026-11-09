@@ -308,6 +308,57 @@ mod tests {
         );
         assert_eq!(screenshot_path_for_csv(&csv_path, false), None);
     }
+
+    fn lookup_speed(name: &str) -> Option<f64> {
+        (name == "speed").then_some(1.23456)
+    }
+
+    #[test]
+    fn template_expands_date_time_tokens() {
+        let name = evaluate_template("scope_${DateTime}", &lookup_speed).unwrap();
+        let stamp = name.strip_prefix("scope_").unwrap();
+        let (date, time) = stamp.split_once('_').unwrap();
+        assert_eq!(date.len(), 8);
+        assert_eq!(time.len(), 6);
+        assert!(date.chars().chain(time.chars()).all(|c| c.is_ascii_digit()));
+
+        let date_only = evaluate_template("${Date}", &lookup_speed).unwrap();
+        let time_only = evaluate_template("${Time}", &lookup_speed).unwrap();
+        assert_eq!(date_only.len(), 8);
+        assert_eq!(time_only.len(), 6);
+    }
+
+    #[test]
+    fn template_expands_variable_tokens() {
+        assert_eq!(
+            evaluate_template("run_${speed:.2f}", &lookup_speed).unwrap(),
+            "run_1.23"
+        );
+        assert_eq!(
+            evaluate_template("run_${speed}", &lookup_speed).unwrap(),
+            "run_1.234560"
+        );
+        assert_eq!(
+            evaluate_template("run_${torque}", &lookup_speed).unwrap_err(),
+            "Unknown variable: torque"
+        );
+    }
+
+    #[test]
+    fn template_keeps_legacy_and_unterminated_tokens_literal() {
+        assert_eq!(
+            evaluate_template("scope_{$DateTime}", &lookup_speed).unwrap(),
+            "scope_{$DateTime}"
+        );
+        assert_eq!(
+            evaluate_template("run_{$speed:.2f}", &lookup_speed).unwrap(),
+            "run_{$speed:.2f}"
+        );
+        assert_eq!(
+            evaluate_template("run_${speed", &lookup_speed).unwrap(),
+            "run_${speed"
+        );
+    }
 }
 
 pub(in crate::app) fn evaluate_template(
@@ -320,7 +371,7 @@ pub(in crate::app) fn evaluate_template(
     let mut index = 0;
 
     while index < chars.len() {
-        if index + 1 < chars.len() && chars[index] == '{' && chars[index + 1] == '$' {
+        if index + 1 < chars.len() && chars[index] == '$' && chars[index + 1] == '{' {
             let start = index;
             let mut end = None;
             for (cursor, character) in chars.iter().enumerate().skip(index + 2) {

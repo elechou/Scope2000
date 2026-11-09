@@ -27,7 +27,7 @@ pub fn show(
     egui::Panel::top("menu_bar")
         .frame(theme::menu_bar_frame())
         .show_separator_line(true)
-        .show_inside(ui, |ui| {
+        .show(ui, |ui| {
             egui::MenuBar::new().ui(ui, |ui| {
                 ui.menu_button("File", |ui| {
                     ui.add_enabled(false, egui::Button::new("New Project..."));

@@ -24,7 +24,7 @@ impl ScopeApp {
 
         self.csv.snapshot_dir = workspace.csv_export.snapshot_dir.clone();
         self.csv.filename_template = if workspace.csv_export.filename_template.is_empty() {
-            "scope_{$DateTime}".to_owned()
+            "scope_${DateTime}".to_owned()
         } else {
             workspace.csv_export.filename_template.clone()
         };
@@ -337,8 +337,10 @@ impl ScopeApp {
     pub(in crate::app) fn apply_saved_panel_sizes(&mut self, ctx: &egui::Context) {
         use egui::containers::panel::PanelState;
         let set = |id: &str, size: egui::Vec2| {
-            let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
-            ctx.data_mut(|data| data.insert_persisted(egui::Id::new(id), PanelState { rect }));
+            let outer_rect = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+            ctx.data_mut(|data| {
+                data.insert_persisted(egui::Id::new(id), PanelState { outer_rect })
+            });
         };
         if let Some(width) = self.ui.data_panel_width {
             set("data_panel", egui::vec2(width, 0.0));
@@ -357,13 +359,13 @@ impl ScopeApp {
         }
         use egui::containers::panel::PanelState;
         if let Some(state) = PanelState::load(ctx, egui::Id::new("data_panel")) {
-            self.ui.data_panel_width = Some(state.rect.width());
+            self.ui.data_panel_width = Some(state.outer_rect.width());
         }
         if let Some(state) = PanelState::load(ctx, egui::Id::new("selection_panel")) {
-            self.ui.selection_panel_width = Some(state.rect.width());
+            self.ui.selection_panel_width = Some(state.outer_rect.width());
         }
         if let Some(state) = PanelState::load(ctx, egui::Id::new("console_panel")) {
-            self.ui.console_height = Some(state.rect.height());
+            self.ui.console_height = Some(state.outer_rect.height());
         }
     }
 }

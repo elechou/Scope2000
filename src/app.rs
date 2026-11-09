@@ -620,24 +620,27 @@ impl eframe::App for ScopeApp {
         }
 
         theme::pretick_panel_animation(ui.ctx(), "console_panel", self.ui.show_console_panel);
+        let mut show_console = self.ui.show_console_panel;
         egui::Panel::bottom("console_panel")
             .resizable(true)
             .default_size(250.0)
             .min_size(80.0)
             .frame(theme::side_panel_frame())
-            .show_animated_inside(ui, self.ui.show_console_panel, |ui| {
+            .show_collapsible(ui, &mut show_console, |ui| {
                 crate::console::panel::show(ui, &mut self.log);
             });
+        self.ui.show_console_panel = show_console;
 
         self.viewport.drop_hover_panel = false;
         self.viewport.drop_action = None;
         theme::pretick_panel_animation(ui.ctx(), "system_panel", self.ui.show_system_panel);
+        let mut show_system = self.ui.show_system_panel;
         egui::Panel::left("system_panel")
             .resizable(false)
             .exact_size(280.0)
             .show_separator_line(true)
             .frame(theme::side_panel_frame())
-            .show_animated_inside(ui, self.ui.show_system_panel, |ui| {
+            .show_collapsible(ui, &mut show_system, |ui| {
                 self.project_panel(ui);
                 ui.separator();
                 self.system_panel(ui);
@@ -668,6 +671,7 @@ impl eframe::App for ScopeApp {
                     self.request_watch_read();
                 }
             });
+        self.ui.show_system_panel = show_system;
 
         egui::Panel::left("data_panel")
             .resizable(true)
@@ -675,7 +679,7 @@ impl eframe::App for ScopeApp {
             .min_size(250.0)
             .show_separator_line(false)
             .frame(theme::side_panel_frame())
-            .show_inside(ui, |ui| {
+            .show(ui, |ui| {
                 let project_policy = self.project_policy();
                 let record_limit = self.current_scope_record_limit();
                 if let Some(action) = crate::wave::panel::show_wave_section(
@@ -773,13 +777,14 @@ impl eframe::App for ScopeApp {
             });
 
         theme::pretick_panel_animation(ui.ctx(), "selection_panel", self.ui.show_selection_panel);
+        let mut show_selection = self.ui.show_selection_panel;
         egui::Panel::right("selection_panel")
             .resizable(true)
             .default_size(250.0)
             .min_size(250.0)
             .show_separator_line(false)
             .frame(theme::side_panel_frame())
-            .show_animated_inside(ui, self.ui.show_selection_panel, |ui| {
+            .show_collapsible(ui, &mut show_selection, |ui| {
                 let can_edit_variable_refs = self.project_policy().edit_variable_refs;
                 let mut vp = ViewportPanelState {
                     tree: &mut self.viewport.tree,
@@ -798,10 +803,11 @@ impl eframe::App for ScopeApp {
                     can_edit_variable_refs,
                 );
             });
+        self.ui.show_selection_panel = show_selection;
 
         egui::CentralPanel::default()
             .frame(egui::Frame::default().fill(theme::BG_BODY))
-            .show_inside(ui, |ui| self.render_viewport(ui));
+            .show(ui, |ui| self.render_viewport(ui));
 
         self.record_panel_sizes(ui.ctx());
         self.poll_workspace_autosave(ui.ctx());

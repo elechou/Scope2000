@@ -785,14 +785,14 @@ fn show_csv_settings_popup(ui: &egui::Ui, csv: &mut CsvState, anchor: egui::Rect
                             editable,
                             egui::TextEdit::singleline(&mut csv.filename_template)
                                 .desired_width(ui.available_width())
-                                .hint_text("wave_{$DateTime}"),
+                                .hint_text("wave_${DateTime}"),
                         );
                     });
 
                     ui.add_space(2.0);
                     ui.label(
                         egui::RichText::new(
-                            "Tokens: {$Date} {$Time} {$DateTime} {$var} {$var:.2f}",
+                            "Tokens: ${Date} ${Time} ${DateTime} ${var} ${var:.2f}",
                         )
                         .color(theme::TEXT_SUBDUED),
                     );

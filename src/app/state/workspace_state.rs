@@ -203,7 +203,7 @@ impl Default for CsvExportConfig {
     fn default() -> Self {
         Self {
             snapshot_dir: String::new(),
-            filename_template: "scope_{$DateTime}".to_owned(),
+            filename_template: "scope_${DateTime}".to_owned(),
             ultra_fast: false,
             save_with_screenshot: false,
         }
