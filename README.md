@@ -86,6 +86,26 @@ must not change Viewer2000 protocol semantics, native sample widths, polling
 cadence, SCI behavior, future EtherCAT assumptions, or UI data-path
 performance.
 
+## Script Runner
+
+The Script Runner window (menu bar `</> Script`) runs Python experiment
+scripts against the connected device: write parameters, wait, snapshot the
+Wave view, gate on capture statistics, save CSVs and a run log. Scope2000 does
+not ship a Python runtime. Settings › Script Runner picks a Python 3.10+
+installed on the machine and builds a private virtual environment from it;
+scripts and their pip packages live only there.
+
+Scripts reach the device exclusively through the `v2k_` API, which services
+every call through the same code paths and project safety policy as manual
+operation: parameter writes are staged and committed and return once the
+device acknowledges the commit, and only parameter variables are writable.
+ABORT ends the script process and applies the script-declared `v2k_on_abort`
+writes in one parameter commit. [SCRIPTING.md](SCRIPTING.md) is the script API
+specification; `scripts/` holds templates.
+
+All application settings — connection, Voltage Protect, Script Runner — are
+pages of one Settings window.
+
 ## Development
 
 ```bash

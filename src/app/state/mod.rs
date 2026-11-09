@@ -4,6 +4,8 @@ mod calibration_state;
 mod hardware_state;
 #[path = "project_state.rs"]
 mod project_state;
+#[path = "sequencer_state.rs"]
+pub(in crate::app) mod sequencer_state;
 #[path = "status_snapshot_state.rs"]
 mod status_snapshot_state;
 #[path = "ui_state.rs"]
@@ -31,8 +33,9 @@ pub(crate) use self::{
         ProjectBinding, ProjectCandidate, ProjectContext, ProjectStatus, UNTITLED_PROJECT,
         UnresolvedRefs, WorkspaceStore, refresh_local_build, scan_project_directory,
     },
+    sequencer_state::SequencerState,
     status_snapshot_state::DcVoltageSnapshot,
-    ui_state::{UiState, VARMAP_SPLIT_DEFAULT},
+    ui_state::{SettingsPage, UiState, VARMAP_SPLIT_DEFAULT},
     update_state::{ReleaseUpdate, UpdateCheckState, UpdateCheckStatus},
     viewport_state::ViewportState,
     voltage_protect_state::{VOLTAGE_PROTECT_LIMIT_MAX, VoltageProtectConfig},

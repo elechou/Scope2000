@@ -74,6 +74,9 @@ pub const ICON_SIZE: egui::Vec2 = egui::Vec2::new(14.0, 14.0);
 pub const GLYPH_MINUS: &str = "\u{f068}";
 pub const GLYPH_EYE: &str = "\u{f06e}";
 pub const GLYPH_EYE_SLASH: &str = "\u{f070}";
+/// Pause bars, for the Script Runner transport row (Inter has no ⏸ glyph, so
+/// the Nerd Font one keeps the same solid weight as ▶ / ■).
+pub const GLYPH_PAUSE: &str = "\u{f04c}";
 
 // ---- Color swatch (compact color-picker entry) ----
 /// Size of the small color swatch square.
@@ -141,6 +144,14 @@ pub fn color_swatch(ui: &mut egui::Ui, color: &mut egui::Color32) -> egui::Respo
     resp
 }
 
+const CODE_FONT: &str = "RobotoMono";
+
+/// Font family for the script editor and its gutter — the only true
+/// monospace surface; `.monospace()` labels keep the theme font.
+pub fn code_font_family() -> egui::FontFamily {
+    egui::FontFamily::Name(CODE_FONT.into())
+}
+
 pub fn setup_fonts_and_icons(ctx: &egui::Context) {
     egui_extras::install_image_loaders(ctx);
     ctx.include_bytes(
@@ -179,6 +190,12 @@ pub fn setup_fonts_and_icons(ctx: &egui::Context) {
         ))),
     );
     fonts.font_data.insert(
+        "RobotoMono".to_owned(),
+        std::sync::Arc::new(egui::FontData::from_static(include_bytes!(
+            "../assets/font/RobotoMono-Regular.ttf"
+        ))),
+    );
+    fonts.font_data.insert(
         "NerdSymbols".to_owned(),
         std::sync::Arc::new(egui::FontData::from_static(include_bytes!(
             "../assets/font/SymbolsNerdFontMono-Regular.ttf"
@@ -204,6 +221,14 @@ pub fn setup_fonts_and_icons(ctx: &egui::Context) {
         .get_mut(&egui::FontFamily::Monospace)
         .unwrap()
         .push("NerdSymbols".to_owned());
+    fonts.families.insert(
+        egui::FontFamily::Name(CODE_FONT.into()),
+        vec![
+            "RobotoMono".to_owned(),
+            "Inter".to_owned(),
+            "NerdSymbols".to_owned(),
+        ],
+    );
     ctx.set_fonts(fonts);
 }
 
@@ -791,6 +816,12 @@ fn action_button_size(ui: &egui::Ui, text: &str, min_width: f32) -> egui::Vec2 {
     )
 }
 
+/// Styled action button sized to its text (Run, Pause, ABORT, ...).
+pub fn action_button(ui: &mut egui::Ui, text: &str, color: Color32, enabled: bool) -> bool {
+    let size = action_button_size(ui, text, 0.0);
+    action_button_response_sized(ui, text, color, enabled, size).clicked()
+}
+
 /// Styled action button with fixed width. Text is centered both axes.
 pub fn action_button_response_w(
     ui: &mut egui::Ui,
@@ -943,4 +974,57 @@ pub fn dock_toggle(ui: &mut egui::Ui, glyph: &str, active: bool, tooltip: &str) 
     let btn = egui::Button::new(egui::RichText::new(glyph).size(16.0).color(color))
         .min_size(egui::vec2(22.0, 20.0));
     ui.add(btn).on_hover_text(tooltip)
+}
+
+/// Dock toggle button carrying a text label next to the glyph. The glyph keeps
+/// the icon-only size so it lines up with its neighbours; the label renders at
+/// the menu bar's own text size.
+///
+/// Unlike the icon-only [`dock_toggle`]s next to it, an active labeled toggle
+/// reads as *pressed*: it fills with the theme blue so the open Script Runner
+/// window is visible in the menu bar even when the window sits off to one side.
+pub fn dock_toggle_labeled(
+    ui: &mut egui::Ui,
+    glyph: &str,
+    label: &str,
+    active: bool,
+    tooltip: &str,
+) -> egui::Response {
+    let color = if active { TEXT_STRONG } else { TEXT_SUBDUED };
+    let mut job = egui::text::LayoutJob::default();
+    job.append(
+        glyph,
+        0.0,
+        egui::TextFormat {
+            font_id: egui::FontId::proportional(16.0),
+            color,
+            valign: egui::Align::Center,
+            ..Default::default()
+        },
+    );
+    job.append(
+        label,
+        5.0,
+        egui::TextFormat {
+            font_id: egui::TextStyle::Button.resolve(ui.style()),
+            color,
+            valign: egui::Align::Center,
+            ..Default::default()
+        },
+    );
+    let mut btn = egui::Button::new(job).min_size(egui::vec2(22.0, 20.0));
+    if active {
+        btn = btn.fill(SELECT_BG);
+    }
+    let response = ui.add(btn).on_hover_text(tooltip);
+    // `Button::fill` overrides egui's own hover effect, so the pressed state
+    // paints its own: a light wash over the blue, same layer, drawn after.
+    if active && response.hovered() {
+        ui.painter().rect_filled(
+            response.rect,
+            ui.visuals().widgets.hovered.corner_radius,
+            Color32::from_white_alpha(18),
+        );
+    }
+    response
 }

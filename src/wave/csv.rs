@@ -55,3 +55,30 @@ impl Default for CsvState {
         }
     }
 }
+
+/// Write a snapshot as CSV: `trigger_time_s` then one column per channel.
+/// Shared by the CSV export and the Script Runner's `save_csv()`.
+pub(crate) fn write_csv_file(path: &std::path::Path, snapshot: &CsvSnapshot) -> Result<(), String> {
+    let mut writer = csv::Writer::from_path(path).map_err(|error| error.to_string())?;
+    let mut header = Vec::with_capacity(1 + snapshot.channel_names.len());
+    header.push("trigger_time_s");
+    for name in &snapshot.channel_names {
+        header.push(name.as_str());
+    }
+    writer
+        .write_record(&header)
+        .map_err(|error| error.to_string())?;
+
+    for sample in 0..snapshot.times.len() {
+        let mut row = Vec::with_capacity(1 + snapshot.values.len());
+        row.push(snapshot.times[sample].to_string());
+        for channel in &snapshot.values {
+            row.push(channel.get(sample).copied().unwrap_or(f64::NAN).to_string());
+        }
+        writer
+            .write_record(&row)
+            .map_err(|error| error.to_string())?;
+    }
+    writer.flush().map_err(|error| error.to_string())?;
+    Ok(())
+}

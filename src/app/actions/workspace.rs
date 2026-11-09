@@ -56,6 +56,15 @@ impl ScopeApp {
         self.ui.selection_panel_width = workspace.layout.selection_panel_width;
         self.ui.console_height = workspace.layout.console_height;
         self.ui.apply_panel_sizes = true;
+
+        self.ui.show_script_window = workspace.layout.show_script_window;
+        self.ui.script_window_rect = workspace
+            .layout
+            .script_window_pos
+            .zip(workspace.layout.script_window_size)
+            .map(|(pos, size)| egui::Rect::from_min_size(pos.into(), size.into()));
+        self.ui.apply_script_window_rect = self.ui.script_window_rect.is_some();
+        self.sequencer.data_dir = workspace.script.data_dir.clone();
     }
 
     pub(in crate::app) fn restore_workspace_watch_once(&mut self) {
@@ -331,6 +340,10 @@ impl ScopeApp {
         workspace.layout.data_panel_width = self.ui.data_panel_width;
         workspace.layout.selection_panel_width = self.ui.selection_panel_width;
         workspace.layout.console_height = self.ui.console_height;
+        workspace.layout.show_script_window = self.ui.show_script_window;
+        workspace.layout.script_window_pos = self.ui.script_window_rect.map(|r| r.min.into());
+        workspace.layout.script_window_size = self.ui.script_window_rect.map(|r| r.size().into());
+        workspace.script.data_dir = self.sequencer.data_dir.clone();
         workspace
     }
 

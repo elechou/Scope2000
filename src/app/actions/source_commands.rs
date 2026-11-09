@@ -789,6 +789,11 @@ mod tests {
             workspace_watch_restored: false,
             descriptor_catalog_ready: true,
             workspace_autosave: WorkspaceAutosaveState::new(),
+            sequencer: Default::default(),
+            python: crate::python::env::PythonRuntime::new(
+                std::env::temp_dir().join("scope2000_test_python_env"),
+                std::sync::Arc::new(|| {}),
+            ),
         };
 
         TestHarness {

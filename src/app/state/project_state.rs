@@ -381,6 +381,14 @@ impl WorkspaceStore {
         AppConfig::config_dir().map(|dir| dir.join("projects").join(key))
     }
 
+    /// Per-project data folder in the app config dir (workspace, and the
+    /// Script Runner script when no CCS project is bound).
+    pub fn dir(name: &str) -> Option<PathBuf> {
+        (name != UNTITLED_PROJECT)
+            .then(|| Self::project_dir(name))
+            .flatten()
+    }
+
     pub fn workspace_path(name: &str) -> Option<PathBuf> {
         Self::project_dir(name).map(|dir| dir.join("workspace.toml"))
     }

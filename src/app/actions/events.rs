@@ -49,6 +49,7 @@ impl ScopeApp {
                     self.handle_firmware_project();
                 }
                 SourceEvent::Disconnected => {
+                    self.seq_on_disconnected();
                     self.hardware.connected = false;
                     self.hardware.connecting = false;
                     self.hardware.info = None;
@@ -67,6 +68,8 @@ impl ScopeApp {
                     self.log.push(LogLevel::Info, "Disconnected".to_owned());
                 }
                 SourceEvent::Descriptors(descriptors) => {
+                    // Indexes and types may have moved under a running script.
+                    self.seq_abort_run("descriptor catalog replaced during run");
                     self.log.push(
                         LogLevel::Info,
                         format!("Enumerated {} descriptor(s)", descriptors.len()),
@@ -215,6 +218,7 @@ impl ScopeApp {
                         .push(LogLevel::Debug, "Parameter writes staged".to_owned());
                 }
                 SourceEvent::ParamsCommitted { sequence } => {
+                    self.seq_on_params_committed();
                     self.log.push(
                         LogLevel::Notice,
                         format!("Parameter commit sequence {sequence}"),
@@ -227,6 +231,7 @@ impl ScopeApp {
                     values,
                 } => {
                     self.inspector.update_values(&indexes, values);
+                    self.seq_on_values(&indexes);
                     self.log.push(
                         LogLevel::Debug,
                         format!("Value read sequence {read_sequence}"),

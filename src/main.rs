@@ -3,6 +3,8 @@
 mod app;
 mod app_icon;
 mod console;
+mod python;
+mod sequencer;
 mod source;
 mod theme;
 mod ui;

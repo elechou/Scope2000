@@ -101,7 +101,7 @@ pub fn show(
                     ui.label(endpoint_text)
                 };
                 if connection_settings.clicked() {
-                    ui_state.show_connection_settings = true;
+                    ui_state.open_settings(crate::app::state::SettingsPage::Connection);
                 }
 
                 if hardware.connecting {

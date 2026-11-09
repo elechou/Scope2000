@@ -20,9 +20,9 @@ use crate::wave::viewer_panel::ViewportPanelState;
 use crate::wave::{PLOT_MAX_POINTS, WaveState, pane::PaneKind};
 
 use self::state::{
-    AppConfig, CalibrationState, HardwareState, ProjectCandidate, ProjectContext, UiState,
-    UpdateCheckState, UpdateCheckStatus, ViewportState, WorkspaceAutosaveState, WorkspaceState,
-    WorkspaceStore,
+    AppConfig, CalibrationState, HardwareState, ProjectCandidate, ProjectContext, SequencerState,
+    UiState, UpdateCheckState, UpdateCheckStatus, ViewportState, WorkspaceAutosaveState,
+    WorkspaceState, WorkspaceStore,
 };
 
 const WATCH_READ_PERIOD: Duration = Duration::from_secs(1);
@@ -62,6 +62,10 @@ pub struct ScopeApp {
     workspace_watch_restored: bool,
     descriptor_catalog_ready: bool,
     workspace_autosave: WorkspaceAutosaveState,
+    /// Script Runner: script buffer + worker handle + per-run effects.
+    sequencer: SequencerState,
+    /// Script Runner Python: managed environment, packages, background jobs.
+    python: crate::python::env::PythonRuntime,
 }
 
 impl ScopeApp {
@@ -92,6 +96,13 @@ impl ScopeApp {
         if !hardware.port.is_empty() && !hardware.serial_ports.contains(&hardware.port) {
             hardware.serial_ports.insert(0, hardware.port.clone());
         }
+
+        let repaint_ctx = cc.egui_ctx.clone();
+        let mut python = crate::python::env::PythonRuntime::new(
+            AppConfig::local_data_dir().join("python-env"),
+            std::sync::Arc::new(move || repaint_ctx.request_repaint()),
+        );
+        python.refresh();
 
         let mut app = Self {
             hardware,
@@ -135,6 +146,8 @@ impl ScopeApp {
             workspace_watch_restored: false,
             descriptor_catalog_ready: false,
             workspace_autosave: WorkspaceAutosaveState::new(),
+            sequencer: SequencerState::default(),
+            python,
         };
         app.restore_workspace_layout();
         app.reset_workspace_autosave_baseline();
@@ -426,9 +439,6 @@ impl ScopeApp {
                 self.viewport.reset_layout();
                 self.log.push(LogLevel::Info, "Layout reset".to_owned());
             }
-            crate::ui::menu_bar::MenuAction::VoltageProtect => {
-                self.ui.voltage_protect_draft = Some(self.config.voltage_protect);
-            }
         }
     }
 }
@@ -513,12 +523,23 @@ fn user_system_state_label(state: Option<SystemState>, connected: bool) -> (Stri
 
 impl eframe::App for ScopeApp {
     fn on_exit(&mut self) {
+        // A live script must not keep driving the device after the window
+        // closes: abort it (the on_abort commit is queued before shutdown).
+        if self.sequencer.run_active() {
+            self.seq_abort_run("application closing");
+            if let Some(handle) = self.sequencer.worker.take() {
+                let _ = handle.join();
+            }
+        }
+        // Also flushes the script buffer.
+        self.script_save_now();
         self.save_workspace();
         self.source.shutdown();
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.poll_events();
+        self.service_sequencer(ui.ctx());
         self.poll_watch_reads();
         self.poll_dc_voltage_reads();
         self.poll_current_sensor_calibration_reads();
@@ -535,9 +556,6 @@ impl eframe::App for ScopeApp {
 
         crate::ui::modals::handle_close_guard(ui, &self.hardware, &mut self.ui);
         crate::ui::modals::show_stop_warning(ui, &mut self.ui);
-        if crate::ui::modals::show_connection_settings(ui, &mut self.hardware, &mut self.ui) {
-            self.connect();
-        }
         self.poll_update_check(ui.ctx());
         if self.ui.show_about_window {
             self.begin_update_check_if_needed(ui.ctx());
@@ -562,21 +580,13 @@ impl eframe::App for ScopeApp {
             .recent_names()
             .map(str::to_owned)
             .collect();
-        if let Some(action) = crate::ui::menu_bar::show(
-            ui,
-            &mut self.ui,
-            self.hardware.can_configure_connection(),
-            &recent_projects,
-        ) {
+        if let Some(action) = crate::ui::menu_bar::show(ui, &mut self.ui, &recent_projects) {
             self.handle_menu_action(action);
         }
+        self.show_script_window(ui.ctx());
+        self.show_settings_window(ui.ctx());
         let calibration_snapshot = self.current_sensor_calibration_snapshot();
         let dc_voltage_snapshot = self.dc_voltage_snapshot();
-        if let Some(config) =
-            crate::ui::modals::show_voltage_protect_settings(ui, &mut self.ui, dc_voltage_snapshot)
-        {
-            self.apply_voltage_protect(config);
-        }
         if let Some(action) = crate::ui::status_bar::show(
             ui,
             &mut self.hardware,

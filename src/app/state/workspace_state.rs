@@ -68,6 +68,8 @@ pub(crate) struct AppConfig {
     pub legacy_migration_complete: bool,
     /// Global so the Start interlock never silently changes with the project.
     pub voltage_protect: VoltageProtectConfig,
+    /// Script Runner Python: base interpreter, pip mirror, packages.
+    pub python: crate::python::env::PythonConfig,
     /// Compatibility field for the pre-project app.toml format.
     #[serde(rename = "workspace", skip_serializing_if = "Option::is_none")]
     pub legacy_workspace: Option<WorkspaceState>,
@@ -82,6 +84,7 @@ impl Default for AppConfig {
             last_project_name: None,
             legacy_migration_complete: false,
             voltage_protect: VoltageProtectConfig::default(),
+            python: Default::default(),
             legacy_workspace: None,
         }
     }
@@ -94,6 +97,15 @@ impl AppConfig {
 
     pub fn path() -> Option<PathBuf> {
         Self::config_dir().map(|dir| dir.join("app.toml"))
+    }
+
+    /// Machine-local data (not roaming): the managed Python environment and
+    /// the Script Runner's runtime files.
+    pub fn local_data_dir() -> PathBuf {
+        dirs::data_local_dir()
+            .or_else(dirs::config_dir)
+            .unwrap_or_else(std::env::temp_dir)
+            .join("scope2000")
     }
 
     pub fn load() -> Self {
@@ -132,6 +144,16 @@ pub(crate) struct WorkspaceState {
     pub pinned: Vec<WatchRef>,
     pub layout: LayoutState,
     pub csv_export: CsvExportConfig,
+    pub script: ScriptWorkspace,
+}
+
+/// Script Runner settings kept with the project workspace.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub(crate) struct ScriptWorkspace {
+    /// Capture/run-log output dir ("" = `<project>/captures`).
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub data_dir: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -171,6 +193,10 @@ pub(crate) struct LayoutState {
     pub data_panel_width: Option<f32>,
     pub selection_panel_width: Option<f32>,
     pub console_height: Option<f32>,
+    pub show_script_window: bool,
+    /// Outer rect of the Script Runner window (screen points).
+    pub script_window_pos: Option<[f32; 2]>,
+    pub script_window_size: Option<[f32; 2]>,
 }
 
 impl Default for LayoutState {
@@ -186,6 +212,9 @@ impl Default for LayoutState {
             data_panel_width: None,
             selection_panel_width: None,
             console_height: None,
+            show_script_window: false,
+            script_window_pos: None,
+            script_window_size: None,
         }
     }
 }

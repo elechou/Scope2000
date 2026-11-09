@@ -1,6 +1,6 @@
 use eframe::egui;
 
-use crate::app::state::UiState;
+use crate::app::state::{SettingsPage, UiState};
 use crate::theme;
 
 pub enum MenuAction {
@@ -11,14 +11,12 @@ pub enum MenuAction {
     ExportConfiguration,
     SaveWorkspace,
     ResetLayout,
-    VoltageProtect,
 }
 
 /// Show the top menu bar and dock toggles.
 pub fn show(
     ui: &mut egui::Ui,
     ui_state: &mut UiState,
-    can_configure_connection: bool,
     recent_projects: &[String],
 ) -> Option<MenuAction> {
     let mut action = None;
@@ -82,16 +80,11 @@ pub fn show(
                 });
 
                 ui.menu_button("Settings", |ui| {
-                    if ui
-                        .add_enabled(can_configure_connection, egui::Button::new("Connect"))
-                        .clicked()
-                    {
-                        ui_state.show_connection_settings = true;
-                        ui.close_kind(egui::UiKind::Menu);
-                    }
-                    if ui.button("Voltage Protect").clicked() {
-                        action = Some(MenuAction::VoltageProtect);
-                        ui.close_kind(egui::UiKind::Menu);
+                    for page in SettingsPage::ALL {
+                        if ui.button(format!("{}...", page.label())).clicked() {
+                            ui_state.open_settings(page);
+                            ui.close_kind(egui::UiKind::Menu);
+                        }
                     }
                 });
 
@@ -139,6 +132,17 @@ pub fn show(
                     .clicked()
                     {
                         ui_state.show_system_panel = !ui_state.show_system_panel;
+                    }
+                    if theme::dock_toggle_labeled(
+                        ui,
+                        "\u{f121}",
+                        "Script",
+                        ui_state.show_script_window,
+                        "Toggle Script Runner window",
+                    )
+                    .clicked()
+                    {
+                        ui_state.show_script_window = !ui_state.show_script_window;
                     }
                 });
             });

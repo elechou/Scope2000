@@ -6,6 +6,12 @@ mod events;
 mod panes;
 #[path = "project.rs"]
 mod project;
+#[path = "sequencer.rs"]
+mod sequencer;
+#[path = "sequencer_window.rs"]
+mod sequencer_window;
+#[path = "settings_window.rs"]
+mod settings_window;
 #[path = "source_commands.rs"]
 mod source_commands;
 #[path = "update.rs"]

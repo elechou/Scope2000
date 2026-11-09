@@ -7,7 +7,7 @@ use eframe::egui;
 use crate::app::ScopeApp;
 use crate::console::LogLevel;
 use crate::theme;
-use crate::wave::csv::{CsvSnapshot, OverwritePending};
+use crate::wave::csv::{CsvSnapshot, OverwritePending, write_csv_file};
 
 impl ScopeApp {
     pub(in crate::app) fn snapshot_wave_data(&self) -> Option<CsvSnapshot> {
@@ -425,31 +425,6 @@ fn parse_precision(fmt: &str) -> Result<usize, String> {
     let fmt = fmt.strip_suffix('f').unwrap_or(fmt);
     fmt.parse::<usize>()
         .map_err(|_| format!("Invalid format spec: {fmt}"))
-}
-
-fn write_csv_file(path: &PathBuf, snapshot: &CsvSnapshot) -> Result<(), String> {
-    let mut writer = csv::Writer::from_path(path).map_err(|error| error.to_string())?;
-    let mut header = Vec::with_capacity(1 + snapshot.channel_names.len());
-    header.push("trigger_time_s");
-    for name in &snapshot.channel_names {
-        header.push(name.as_str());
-    }
-    writer
-        .write_record(&header)
-        .map_err(|error| error.to_string())?;
-
-    for sample in 0..snapshot.times.len() {
-        let mut row = Vec::with_capacity(1 + snapshot.values.len());
-        row.push(snapshot.times[sample].to_string());
-        for channel in &snapshot.values {
-            row.push(channel.get(sample).copied().unwrap_or(f64::NAN).to_string());
-        }
-        writer
-            .write_record(&row)
-            .map_err(|error| error.to_string())?;
-    }
-    writer.flush().map_err(|error| error.to_string())?;
-    Ok(())
 }
 
 fn spawn_csv_write(

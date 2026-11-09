@@ -7,12 +7,25 @@ pub(crate) struct UiState {
     pub show_system_panel: bool,
     pub show_console_panel: bool,
     pub show_selection_panel: bool,
-    pub show_connection_settings: bool,
     pub show_device_info_window: bool,
     pub show_current_sensor_calibration: bool,
     pub show_about_window: bool,
-    /// Draft edited by the open Voltage Protect dialog; `None` when closed.
+    /// The Settings window and the page it shows.
+    pub show_settings_window: bool,
+    pub settings_page: SettingsPage,
+    /// Draft edited on the Settings › Voltage Protect page; `None` until the
+    /// page is shown (then seeded from the applied configuration).
     pub voltage_protect_draft: Option<VoltageProtectConfig>,
+    /// Input state of the Settings › Script Runner page.
+    pub python_page: crate::ui::python_settings::PythonPageState,
+    /// Script Runner popup window (floating, shadow-free).
+    pub show_script_window: bool,
+    /// Outer rect of the Script Runner window, recorded whenever it is shown
+    /// expanded. Persisted per project like the panel sizes below.
+    pub script_window_rect: Option<eframe::egui::Rect>,
+    /// One-shot: force `script_window_rect` onto the window on its next show
+    /// (set when a project's workspace is restored).
+    pub apply_script_window_rect: bool,
     pub varmap_split: f32,
     pub varmap_continuous_refresh: bool,
     pub data_panel_width: Option<f32>,
@@ -23,6 +36,38 @@ pub(crate) struct UiState {
 
 pub(crate) const VARMAP_SPLIT_DEFAULT: f32 = 0.25;
 
+/// Pages of the Settings window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SettingsPage {
+    Connection,
+    VoltageProtect,
+    ScriptRunner,
+}
+
+impl SettingsPage {
+    pub const ALL: [SettingsPage; 3] = [
+        SettingsPage::Connection,
+        SettingsPage::VoltageProtect,
+        SettingsPage::ScriptRunner,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            SettingsPage::Connection => "Connection",
+            SettingsPage::VoltageProtect => "Voltage Protect",
+            SettingsPage::ScriptRunner => "Script Runner",
+        }
+    }
+}
+
+impl UiState {
+    /// Show the Settings window on `page`.
+    pub fn open_settings(&mut self, page: SettingsPage) {
+        self.settings_page = page;
+        self.show_settings_window = true;
+    }
+}
+
 impl Default for UiState {
     fn default() -> Self {
         Self {
@@ -32,11 +77,16 @@ impl Default for UiState {
             show_system_panel: true,
             show_console_panel: false,
             show_selection_panel: true,
-            show_connection_settings: false,
             show_device_info_window: false,
             show_current_sensor_calibration: false,
             show_about_window: false,
+            show_settings_window: false,
+            settings_page: SettingsPage::Connection,
             voltage_protect_draft: None,
+            python_page: Default::default(),
+            show_script_window: false,
+            script_window_rect: None,
+            apply_script_window_rect: false,
             varmap_split: VARMAP_SPLIT_DEFAULT,
             varmap_continuous_refresh: true,
             data_panel_width: None,
