@@ -231,26 +231,33 @@ pub fn show_wave_section(
                 None => "Auto".into(),
                 Some(name) => trigger_source_selected_label(name, inspector).into(),
             };
-            egui::ComboBox::from_id_salt("trg_ch")
-                .width(TRIGGER_SOURCE_BUTTON_WIDTH)
-                .selected_text(ch_label)
-                .truncate()
-                .show_ui(ui, |ui| {
-                    ui.set_min_width(source_popup_width);
-                    ui.selectable_value(&mut wave.settings.trigger_source, None, "Auto")
-                        .on_hover_text(
-                            "Capture the next complete frame without a trigger threshold",
-                        );
-                    for name in &pane_vars {
-                        let selected = wave.settings.trigger_source.as_ref() == Some(name);
-                        let mut response = selectable_trigger_source(ui, selected, name, inspector);
-                        if response.clicked() && !selected {
-                            wave.settings.trigger_source = Some(name.clone());
-                            response.mark_changed();
-                            ui.close();
+            // `ComboBox::width` is only a minimum: a truncated label grows to
+            // the space available, so bound that space to keep the button at
+            // its width with a long variable name selected.
+            let button_size = egui::vec2(TRIGGER_SOURCE_BUTTON_WIDTH, ui.spacing().interact_size.y);
+            ui.allocate_ui(button_size, |ui| {
+                egui::ComboBox::from_id_salt("trg_ch")
+                    .width(TRIGGER_SOURCE_BUTTON_WIDTH)
+                    .selected_text(ch_label)
+                    .truncate()
+                    .show_ui(ui, |ui| {
+                        ui.set_min_width(source_popup_width);
+                        ui.selectable_value(&mut wave.settings.trigger_source, None, "Auto")
+                            .on_hover_text(
+                                "Capture the next complete frame without a trigger threshold",
+                            );
+                        for name in &pane_vars {
+                            let selected = wave.settings.trigger_source.as_ref() == Some(name);
+                            let mut response =
+                                selectable_trigger_source(ui, selected, name, inspector);
+                            if response.clicked() && !selected {
+                                wave.settings.trigger_source = Some(name.clone());
+                                response.mark_changed();
+                                ui.close();
+                            }
                         }
-                    }
-                });
+                    });
+            });
             ui.add_enabled_ui(wave.settings.trigger_source.is_some(), |ui| {
                 egui::ComboBox::from_id_salt("trg_edge")
                     .width(45.0)

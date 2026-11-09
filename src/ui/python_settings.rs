@@ -66,48 +66,56 @@ pub fn show_python_page(
         runtime.scan();
     }
     let selected = config.base_interpreter.clone();
+    // Rows that end in buttons lay out right to left: the buttons first, then
+    // the combo box / text field takes exactly the width that is left. Sizing
+    // it as "available width minus a guess" overflows whenever the buttons
+    // are wider than the guess (and a long truncated path makes a ComboBox
+    // fill the row whatever `width` says), and a resizable window grows to
+    // fit the overflow, then overflows again: it widens on every repaint.
     ui.horizontal(|ui| {
-        let label = if selected.is_empty() {
-            "Choose a Python...".to_string()
-        } else {
-            selected.clone()
-        };
-        egui::ComboBox::from_id_salt("python_base_interpreter")
-            .width((ui.available_width() - 170.0).max(200.0))
-            .selected_text(egui::RichText::new(label).monospace())
-            .truncate()
-            .show_ui(ui, |ui| {
-                for interp in &runtime.candidates {
-                    let path = interp.executable.to_string_lossy().to_string();
-                    let resp = ui.add_enabled(
-                        interp.supported(),
-                        egui::Button::selectable(path == selected, candidate_label(interp)),
-                    );
-                    if resp.clicked() {
-                        config.base_interpreter = path;
-                        changed = true;
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui
+                .add_enabled(!busy, egui::Button::new("Browse..."))
+                .clicked()
+            {
+                let mut dialog = rfd::FileDialog::new().set_title("Choose python.exe");
+                if cfg!(windows) {
+                    dialog = dialog.add_filter("Python", &["exe"]);
+                }
+                if let Some(path) = dialog.pick_file() {
+                    config.base_interpreter = path.to_string_lossy().to_string();
+                    changed = true;
+                }
+            }
+            if ui.add_enabled(!busy, egui::Button::new("Rescan")).clicked() {
+                runtime.scan();
+            }
+            let label = if selected.is_empty() {
+                "Choose a Python...".to_string()
+            } else {
+                selected.clone()
+            };
+            egui::ComboBox::from_id_salt("python_base_interpreter")
+                .width(ui.available_width())
+                .selected_text(egui::RichText::new(label).monospace())
+                .truncate()
+                .show_ui(ui, |ui| {
+                    for interp in &runtime.candidates {
+                        let path = interp.executable.to_string_lossy().to_string();
+                        let resp = ui.add_enabled(
+                            interp.supported(),
+                            egui::Button::selectable(path == selected, candidate_label(interp)),
+                        );
+                        if resp.clicked() {
+                            config.base_interpreter = path;
+                            changed = true;
+                        }
                     }
-                }
-                if runtime.candidates.is_empty() {
-                    ui.label(egui::RichText::new("(none found)").color(theme::TEXT_SUBDUED));
-                }
-            });
-        if ui.add_enabled(!busy, egui::Button::new("Rescan")).clicked() {
-            runtime.scan();
-        }
-        if ui
-            .add_enabled(!busy, egui::Button::new("Browse..."))
-            .clicked()
-        {
-            let mut dialog = rfd::FileDialog::new().set_title("Choose python.exe");
-            if cfg!(windows) {
-                dialog = dialog.add_filter("Python", &["exe"]);
-            }
-            if let Some(path) = dialog.pick_file() {
-                config.base_interpreter = path.to_string_lossy().to_string();
-                changed = true;
-            }
-        }
+                    if runtime.candidates.is_empty() {
+                        ui.label(egui::RichText::new("(none found)").color(theme::TEXT_SUBDUED));
+                    }
+                });
+        });
     });
     let supported = runtime.candidates.iter().any(Interpreter::supported);
     if runtime.scanned && !supported && !busy {
@@ -161,24 +169,26 @@ pub fn show_python_page(
     let ready = matches!(runtime.status, EnvStatus::Ready(_));
     ui.horizontal(|ui| {
         ui.label("Index URL");
-        let resp = ui.add(
-            egui::TextEdit::singleline(&mut config.index_url)
-                .hint_text("pypi.org (default)")
-                .desired_width((ui.available_width() - 150.0).max(160.0)),
-        );
-        changed |= resp.changed();
-        if ui.button("Default").clicked() {
-            config.index_url.clear();
-            changed = true;
-        }
-        if ui
-            .button("TUNA mirror")
-            .on_hover_text(TUNA_MIRROR)
-            .clicked()
-        {
-            config.index_url = TUNA_MIRROR.to_string();
-            changed = true;
-        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui
+                .button("TUNA mirror")
+                .on_hover_text(TUNA_MIRROR)
+                .clicked()
+            {
+                config.index_url = TUNA_MIRROR.to_string();
+                changed = true;
+            }
+            if ui.button("Default").clicked() {
+                config.index_url.clear();
+                changed = true;
+            }
+            let resp = ui.add(
+                egui::TextEdit::singleline(&mut config.index_url)
+                    .hint_text("pypi.org (default)")
+                    .desired_width(ui.available_width()),
+            );
+            changed |= resp.changed();
+        });
     });
     let mut install: Option<Vec<String>> = None;
     ui.horizontal(|ui| {
@@ -368,4 +378,64 @@ fn note(ui: &mut egui::Ui, text: &str) {
             .size(11.0)
             .color(theme::TEXT_SUBDUED),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+    use std::sync::Arc;
+
+    use super::*;
+
+    /// The page must fit the width it is given. If a row overflows, a
+    /// resizable window grows to fit it, the page gets that width the next
+    /// frame and overflows again: the window widens on every repaint.
+    #[test]
+    fn page_does_not_widen_a_resizable_window() {
+        let mut runtime = PythonRuntime::new(PathBuf::from("python-env"), Arc::new(|| {}));
+        runtime.scanned = true;
+        let mut config = PythonConfig {
+            base_interpreter:
+                r"C:\Users\someone\AppData\Local\Programs\Python\Python312\python.exe".to_string(),
+            ..Default::default()
+        };
+        let mut state = PythonPageState::default();
+        let ctx = egui::Context::default();
+        let mut widths = Vec::new();
+        for frame in 0..30 {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1600.0, 1000.0),
+                )),
+                events: vec![egui::Event::PointerMoved(egui::pos2(
+                    300.0 + frame as f32,
+                    300.0,
+                ))],
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| {
+                let response = egui::Window::new("Settings")
+                    .default_size([600.0, 400.0])
+                    .resizable(true)
+                    .show(ui.ctx(), |ui| {
+                        egui::ScrollArea::vertical()
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                show_python_page(ui, &mut runtime, &mut config, &mut state, false)
+                            });
+                    });
+                if let Some(response) = response {
+                    widths.push(response.response.rect.width());
+                }
+            });
+            // No renderer here to upload the font atlas.
+            output.textures_delta.clear();
+        }
+        let settled = widths[5];
+        assert!(
+            widths[5..].iter().all(|w| (w - settled).abs() < 0.5),
+            "window width drifts: {widths:?}"
+        );
+    }
 }
