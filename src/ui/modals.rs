@@ -19,7 +19,7 @@ pub fn handle_close_guard(ui: &egui::Ui, hardware: &HardwareState, ui_state: &mu
 /// Modal: "Board is still running -- stop it before doing X" warning.
 pub fn show_stop_warning(ui: &egui::Ui, ui_state: &mut UiState) {
     if let Some(action) = ui_state.stop_warning_action {
-        egui::Modal::new("stop_warning_modal".into()).show(ui.ctx(), |ui| {
+        egui::Modal::new(egui::Id::unique("stop_warning_modal")).show(ui.ctx(), |ui| {
             ui.set_width(280.0);
             ui.vertical_centered(|ui| {
                 ui.add_space(8.0);
@@ -59,7 +59,7 @@ pub fn show_device_info_window(
     );
 
     egui::Window::new("Device Information")
-        .id(egui::Id::new("device_info_window"))
+        .id(egui::Id::unique("device_info_window"))
         .open(&mut ui_state.show_device_info_window)
         .pivot(egui::Align2::RIGHT_BOTTOM)
         .default_pos(default_pos)
@@ -178,7 +178,7 @@ fn show_current_sensor_status(ui: &mut egui::Ui, calibration: CalibrationSnapsho
 /// "About Scope2000" modal (triggered from the menu bar).
 pub fn show_about_window(ui: &egui::Ui, ui_state: &mut UiState, update_status: &UpdateCheckStatus) {
     if ui_state.show_about_window {
-        egui::Modal::new("about_modal".into()).show(ui.ctx(), |ui| {
+        egui::Modal::new(egui::Id::unique("about_modal")).show(ui.ctx(), |ui| {
             ui.set_width(300.0);
             ui.vertical_centered(|ui| {
                 ui.add_space(8.0);

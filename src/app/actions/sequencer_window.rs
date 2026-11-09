@@ -225,8 +225,8 @@ impl ScopeApp {
         // in-memory window position before it can establish its own.
         let window_id = self
             .script_project_root()
-            .map(|root| egui::Id::new(("script_sequencer_window", root)))
-            .unwrap_or_else(|| egui::Id::new("script_sequencer_window"));
+            .map(|root| egui::Id::unique(("script_sequencer_window", root)))
+            .unwrap_or_else(|| egui::Id::unique("script_sequencer_window"));
         let mut window = egui::Window::new("Script Runner")
             .id(window_id)
             .open(&mut open)
@@ -438,7 +438,7 @@ impl ScopeApp {
 
     fn script_editor(&mut self, ui: &mut egui::Ui, view: Option<&StatusView>, running: bool) {
         let decor = Decorations::of(view, &self.sequencer.issues);
-        let editor_id = egui::Id::new("script_editor");
+        let editor_id = egui::Id::unique("script_editor");
         let mut changed =
             !running && python_editing_keys(ui, editor_id, &mut self.sequencer.script_text);
         let editor_rect = ui.available_rect_before_wrap();

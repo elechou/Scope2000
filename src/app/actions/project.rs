@@ -523,7 +523,7 @@ impl ScopeApp {
         if !self.ui.show_project_switch_warning {
             return;
         }
-        egui::Modal::new("project_switch_warning".into()).show(ui.ctx(), |ui| {
+        egui::Modal::new(egui::Id::unique("project_switch_warning")).show(ui.ctx(), |ui| {
             ui.set_width(360.0);
             theme::modal_title(ui, "Project Switch Blocked");
             ui.label("Stop the user system and Wave acquisition before switching projects.");
@@ -539,7 +539,7 @@ impl ScopeApp {
         }
         let mut selected = None;
         let mut cancel = false;
-        egui::Modal::new("project_candidates_modal".into()).show(ui.ctx(), |ui| {
+        egui::Modal::new(egui::Id::unique("project_candidates_modal")).show(ui.ctx(), |ui| {
             ui.set_width(560.0);
             theme::modal_title(ui, "Select CCS Project");
             ui.label("Multiple .project files were found. Select exactly one project.");
@@ -602,7 +602,7 @@ impl ScopeApp {
         };
         let mut accept = false;
         let mut cancel = false;
-        egui::Modal::new("project_rebind_modal".into()).show(ui.ctx(), |ui| {
+        egui::Modal::new(egui::Id::unique("project_rebind_modal")).show(ui.ctx(), |ui| {
             ui.set_width(460.0);
             theme::modal_title(ui, "Replace Project Binding?");
             ui.label(format!(
@@ -634,7 +634,7 @@ impl ScopeApp {
         }
         let mut import = false;
         let mut keep = false;
-        egui::Modal::new("legacy_workspace_migration".into()).show(ui.ctx(), |ui| {
+        egui::Modal::new(egui::Id::unique("legacy_workspace_migration")).show(ui.ctx(), |ui| {
             ui.set_width(440.0);
             theme::modal_title(ui, "Legacy Workspace Found");
             ui.label("The previous Scope2000 workspace has no project identity.");
@@ -669,7 +669,7 @@ impl ScopeApp {
         let mut close = false;
         let mut remove: Option<(&'static str, String)> = None;
         let mut remove_all = false;
-        egui::Modal::new("missing_variable_refs".into()).show(ui.ctx(), |ui| {
+        egui::Modal::new(egui::Id::unique("missing_variable_refs")).show(ui.ctx(), |ui| {
             ui.set_width(520.0);
             theme::modal_title(ui, "Missing Variable References");
             egui::ScrollArea::vertical()
@@ -771,7 +771,7 @@ impl ScopeApp {
         let mut open = self.project.show_project_manager;
         let mut action = None;
         egui::Window::new("Projects")
-            .id(egui::Id::new("project_manager_window"))
+            .id(egui::Id::unique("project_manager_window"))
             .open(&mut open)
             .pivot(egui::Align2::CENTER_CENTER)
             .default_pos(ui.ctx().content_rect().center())
@@ -951,7 +951,7 @@ impl ScopeApp {
         };
         let mut delete = false;
         let mut cancel = false;
-        egui::Modal::new("delete_project_cache_modal".into()).show(ui.ctx(), |ui| {
+        egui::Modal::new(egui::Id::unique("delete_project_cache_modal")).show(ui.ctx(), |ui| {
             ui.set_width(420.0);
             theme::modal_title(ui, "Delete Project Cache?");
             ui.label(format!(

@@ -358,7 +358,7 @@ pub fn show_blueprint(
                 if open {
                     ui.indent(collapse_id, |ui| {
                         for (idx, (var, visible, color)) in series.iter().enumerate() {
-                            let var_id = egui::Id::new(var.as_str());
+                            let var_id = egui_plot::ItemId::new(var.as_str());
                             let visible = *visible;
                             let color = *color;
                             let show_dot = v.pane_kind == PaneKind::TimeSeries;

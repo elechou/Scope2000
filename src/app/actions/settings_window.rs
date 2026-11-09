@@ -22,7 +22,7 @@ impl ScopeApp {
         let mut open = true;
         let frame = egui::Frame::window(&ctx.global_style()).fill(theme::BG_PANEL);
         egui::Window::new("Settings")
-            .id(egui::Id::new("settings_window"))
+            .id(egui::Id::unique("settings_window"))
             .open(&mut open)
             .frame(frame)
             .default_size([760.0, 540.0])

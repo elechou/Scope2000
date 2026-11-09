@@ -32,8 +32,6 @@ pub struct CsvState {
     pub show_settings: bool,
     /// Receiver for the background CSV write thread's result.
     pub save_rx: Option<std::sync::mpsc::Receiver<Result<PathBuf, String>>>,
-    /// Target path waiting for egui's screenshot event.
-    pub pending_screenshot_path: Option<PathBuf>,
     /// Receiver for the background PNG screenshot write thread's result.
     pub screenshot_save_rx: Option<std::sync::mpsc::Receiver<Result<PathBuf, String>>>,
     /// Set when a Quick Snapshot would overwrite an existing file.
@@ -49,7 +47,6 @@ impl Default for CsvState {
             save_with_screenshot: false,
             show_settings: false,
             save_rx: None,
-            pending_screenshot_path: None,
             screenshot_save_rx: None,
             overwrite_pending: None,
         }

@@ -3,8 +3,9 @@ use eframe::egui;
 use crate::console::{LogBuffer, LogLevel};
 use crate::theme;
 
-/// Show the console log panel.
-pub fn show(ui: &mut egui::Ui, log: &mut LogBuffer) {
+/// Show the console log panel. `panel_resizing`: the user is dragging the
+/// panel's resize handle.
+pub fn show(ui: &mut egui::Ui, log: &mut LogBuffer, panel_resizing: bool) {
     theme::section_header(ui, "Console");
     ui.add_space(2.0);
 
@@ -12,7 +13,7 @@ pub fn show(ui: &mut egui::Ui, log: &mut LogBuffer) {
     let mut clear_clicked = false;
     let visible = ui
         .horizontal(|ui| {
-            show_level_filter(ui, log);
+            show_level_filter(ui, log, panel_resizing);
 
             let visible = log.visible_entry_count(log.log_min_level);
             ui.weak(format!("{visible} entries"));
@@ -129,10 +130,10 @@ const LOG_LEVELS: [LogLevel; 5] = [
     LogLevel::Error,
 ];
 
-fn show_level_filter(ui: &mut egui::Ui, log: &mut LogBuffer) {
+fn show_level_filter(ui: &mut egui::Ui, log: &mut LogBuffer, panel_resizing: bool) {
     let button_id = ui.make_persistent_id("log_level_filter");
     let popup_id = button_id.with("popup");
-    if console_panel_is_resizing(ui) {
+    if panel_resizing {
         egui::Popup::close_id(ui.ctx(), popup_id);
     }
 
@@ -295,10 +296,4 @@ fn snap_pos_to_pixels(ui: &egui::Ui, pos: egui::Pos2) -> egui::Pos2 {
 fn ceil_to_pixels(ui: &egui::Ui, value: f32) -> f32 {
     let pixels_per_point = ui.ctx().pixels_per_point();
     (value * pixels_per_point).ceil() / pixels_per_point
-}
-
-fn console_panel_is_resizing(ui: &egui::Ui) -> bool {
-    ui.ctx()
-        .read_response(egui::Id::new("console_panel").with("__resize"))
-        .is_some_and(|response| response.dragged())
 }

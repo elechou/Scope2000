@@ -34,9 +34,9 @@ pub struct MyTilesDelegate<'a> {
     /// Set when a pane's drop zone is hovered with a valid drag payload.
     pub drop_hover_tile: Option<TileId>,
     /// Which curve to highlight: (pane_id, var_id). Merged from blueprint hover + plot hover.
-    pub highlight_var: Option<(TileId, egui::Id)>,
+    pub highlight_var: Option<(TileId, egui_plot::ItemId)>,
     /// Output: plot curve/legend hover detected this frame.
-    pub hovered_plot_var: Option<(TileId, egui::Id)>,
+    pub hovered_plot_var: Option<(TileId, egui_plot::ItemId)>,
     /// Output: a cross-pane series move was dropped on a viewport pane this
     /// frame. The source pane will need its series at `from_idx` removed after
     /// the tile tree finishes rendering.
@@ -417,5 +417,5 @@ pub fn create_default_tree() -> egui_tiles::Tree<ViewPane> {
     let mut tiles = egui_tiles::Tiles::default();
     let plot1 = tiles.insert_pane(ViewPane::new("Time Series 1", PaneKind::TimeSeries));
     let root = tiles.insert_tab_tile(vec![plot1]);
-    egui_tiles::Tree::new("viewport", root, tiles)
+    egui_tiles::Tree::new(egui::Id::unique("viewport"), root, tiles)
 }

@@ -11,6 +11,7 @@ use crate::app::state::{
     WORKSPACE_AUTOSAVE_DEBOUNCE, WatchRef, WorkspaceState, WorkspaceStore,
 };
 use crate::console::LogLevel;
+use crate::theme;
 use crate::variable::WatchEntry;
 use crate::wave::tiles;
 
@@ -347,12 +348,13 @@ impl ScopeApp {
         workspace
     }
 
-    pub(in crate::app) fn apply_saved_panel_sizes(&mut self, ctx: &egui::Context) {
+    /// `ui` is the parent the panels are shown on.
+    pub(in crate::app) fn apply_saved_panel_sizes(&mut self, ui: &egui::Ui) {
         use egui::containers::panel::PanelState;
-        let set = |id: &str, size: egui::Vec2| {
+        let set = |salt: &str, size: egui::Vec2| {
             let outer_rect = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
-            ctx.data_mut(|data| {
-                data.insert_persisted(egui::Id::new(id), PanelState { outer_rect })
+            ui.ctx().data_mut(|data| {
+                data.insert_persisted(theme::panel_id(ui, salt), PanelState { outer_rect })
             });
         };
         if let Some(width) = self.ui.data_panel_width {
@@ -366,18 +368,18 @@ impl ScopeApp {
         }
     }
 
-    pub(in crate::app) fn record_panel_sizes(&mut self, ctx: &egui::Context) {
+    pub(in crate::app) fn record_panel_sizes(&mut self, ui: &egui::Ui) {
         if self.ui.apply_panel_sizes {
             return;
         }
         use egui::containers::panel::PanelState;
-        if let Some(state) = PanelState::load(ctx, egui::Id::new("data_panel")) {
+        if let Some(state) = PanelState::load(ui.ctx(), theme::panel_id(ui, "data_panel")) {
             self.ui.data_panel_width = Some(state.outer_rect.width());
         }
-        if let Some(state) = PanelState::load(ctx, egui::Id::new("selection_panel")) {
+        if let Some(state) = PanelState::load(ui.ctx(), theme::panel_id(ui, "selection_panel")) {
             self.ui.selection_panel_width = Some(state.outer_rect.width());
         }
-        if let Some(state) = PanelState::load(ctx, egui::Id::new("console_panel")) {
+        if let Some(state) = PanelState::load(ui.ctx(), theme::panel_id(ui, "console_panel")) {
             self.ui.console_height = Some(state.outer_rect.height());
         }
     }

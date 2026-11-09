@@ -95,7 +95,8 @@ pub fn show_viewport(
     }
 
     // ---- Visual overlays ----
-    let top_layer_id = egui::LayerId::new(ui.layer_id().order, ui.id().with("viewport_overlays"));
+    let top_layer_id =
+        egui::LayerId::new(ui.layer_id().order, ui.scope_id().with("viewport_overlays"));
     ui.ctx().set_sublayer(ui.layer_id(), top_layer_id);
     let painter = ui.painter().clone().with_layer_id(top_layer_id);
 
@@ -131,10 +132,10 @@ pub fn show_viewport(
     if let Some(payload) = egui::DragAndDrop::payload::<dnd::VarDragPayload>(ui.ctx())
         && let Some(pointer_pos) = ui.ctx().pointer_interact_pos()
     {
-        let pill_layer = egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("drag_pill"));
+        let pill_layer = egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("drag_pill"));
         let mut pill_ui = egui::Ui::new(
             ui.ctx().clone(),
-            egui::Id::new("pill_ui"),
+            egui::Id::unique("pill_ui"),
             egui::UiBuilder::new().layer_id(pill_layer),
         );
 
@@ -215,7 +216,7 @@ fn time_axis_sync_group_id(vp: &ViewportPanelState<'_>, plot_data: &PlotData) ->
             )
         })
         .min_by_key(|tile_id| tile_id.0)
-        .map(|tile_id| egui::Id::new(("scope2000_wave_time_axis", tile_id.0)))
+        .map(|tile_id| egui::Id::unique(("scope2000_wave_time_axis", tile_id.0)))
 }
 
 fn time_series_pane_has_samples(pane: &ViewPane, plot_data: &PlotData) -> bool {

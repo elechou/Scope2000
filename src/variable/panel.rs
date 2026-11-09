@@ -162,7 +162,7 @@ fn clamp_variable_controller_name_width(name_w: f32, flexible_w: f32) -> f32 {
 }
 
 fn variable_controller_column_widths(ui: &egui::Ui, flexible_w: f32) -> [f32; 3] {
-    let id = ui.id().with("var_ctrl_name_width_v1");
+    let id = ui.scope_id().with("var_ctrl_name_width_v1");
     let default_name_w = flexible_w * 0.4;
     let name_w = ui
         .data_mut(|data| data.get_temp::<f32>(id))
@@ -181,7 +181,7 @@ fn show_variable_controller_resize_handles(
     flexible_w: f32,
     name_w: f32,
 ) {
-    let id = ui.id().with("var_ctrl_name_width_v1");
+    let id = ui.scope_id().with("var_ctrl_name_width_v1");
     let handle_x = table_left + name_w + spacing_x * 0.5;
     let resize_radius = ui.style().interaction.resize_grab_radius_side;
 
@@ -192,7 +192,7 @@ fn show_variable_controller_resize_handles(
     .expand(resize_radius);
     let response = ui.interact(
         line_rect,
-        ui.id().with("var_ctrl_resize_handle"),
+        ui.scope_id().with("var_ctrl_resize_handle"),
         egui::Sense::click_and_drag(),
     );
 
@@ -439,7 +439,7 @@ fn header_icon_button(
         );
     }
 
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, tooltip));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, tooltip));
     response.on_hover_text(tooltip)
 }
 
@@ -879,7 +879,10 @@ fn variable_map_trash_drop(
     // it. Both layers used to sit on `Tooltip`, where neither is registered as
     // an Area — so egui painted them in hash-map order and the pill randomly
     // disappeared behind the zone.
-    let layer_id = egui::LayerId::new(egui::Order::Foreground, ui.id().with("varmap_trash_drop"));
+    let layer_id = egui::LayerId::new(
+        egui::Order::Foreground,
+        ui.scope_id().with("varmap_trash_drop"),
+    );
     let painter = ui.ctx().layer_painter(layer_id);
     let radius = egui::CornerRadius::same(VARMAP_TRASH_RADIUS);
 

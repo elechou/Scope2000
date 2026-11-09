@@ -1,5 +1,3 @@
-use eframe::egui;
-
 use crate::wave::dnd;
 use crate::wave::pane::ViewPane;
 use crate::wave::selection::Selection;
@@ -11,8 +9,8 @@ pub struct ViewportPanelState<'a> {
     pub blueprint_order: &'a mut Vec<egui_tiles::TileId>,
     pub selection: &'a mut Selection,
     pub hovered_tile: &'a mut Option<egui_tiles::TileId>,
-    pub hovered_blueprint_var: &'a mut Option<(egui_tiles::TileId, egui::Id)>,
-    pub hovered_plot_var: &'a mut Option<(egui_tiles::TileId, egui::Id)>,
+    pub hovered_blueprint_var: &'a mut Option<(egui_tiles::TileId, egui_plot::ItemId)>,
+    pub hovered_plot_var: &'a mut Option<(egui_tiles::TileId, egui_plot::ItemId)>,
     pub drop_hover_panel: &'a mut bool,
     pub drop_action: &'a mut Option<dnd::DropAction>,
 }

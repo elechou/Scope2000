@@ -346,14 +346,31 @@ const SYSTEM_HEADER_STRIPE_SPEED: f32 = 54.0;
 const SYSTEM_HEADER_COS_30: f32 = 0.866_025_4;
 const SYSTEM_HEADER_SIN_30: f32 = 0.5;
 
+/// The `Id` egui gives a `Panel` shown on `parent` under `salt`. Mirrors
+/// egui's private `Panel::id`; the panel's stored size (`PanelState`), its
+/// slide animation and its resize handle are all keyed off this id.
+pub fn panel_id(parent: &egui::Ui, salt: &str) -> egui::Id {
+    parent.scope_id().with(salt)
+}
+
+/// Whether the resize handle of the panel `salt` on `parent` was being
+/// dragged last frame.
+pub fn panel_resize_dragged(parent: &egui::Ui, salt: &str) -> bool {
+    parent
+        .ctx()
+        .read_response(panel_id(parent, salt).with("__resize"))
+        .is_some_and(|response| response.dragged())
+}
+
 /// Pre-advance the expansion animation for an egui `Panel` at 2x speed.
-/// Call this just before `Panel::...show_collapsible(...)` — egui's
+/// Call this on the panel's parent `Ui` just before
+/// `Panel::...show_collapsible(...)` — egui's
 /// internal `animate_bool_responsive` will then see ~zero elapsed time
 /// and leave our advanced value alone. Hovers and other animations keep
 /// the default `animation_time`.
-pub fn pretick_panel_animation(ctx: &egui::Context, panel_id: &str, is_expanded: bool) {
-    ctx.animate_bool_with_time(
-        egui::Id::new(panel_id).with("animation"),
+pub fn pretick_panel_animation(parent: &egui::Ui, salt: &str, is_expanded: bool) {
+    parent.ctx().animate_bool_with_time(
+        panel_id(parent, salt).with("animation"),
         is_expanded,
         FAST_ANIMATION_TIME,
     );
@@ -799,7 +816,7 @@ fn action_button_response_sized(
         );
     }
 
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, text));
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, text));
 
     response
 }
@@ -1027,4 +1044,28 @@ pub fn dock_toggle_labeled(
         );
     }
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `panel_id` has to track egui's private panel id. If it drifts, restored
+    /// panel sizes, the 2x slide and the console's resize check stop working
+    /// without any error.
+    #[test]
+    fn panel_id_matches_egui_panel_memory() {
+        use egui::containers::panel::PanelState;
+        let ctx = egui::Context::default();
+        let mut stored = false;
+        for _ in 0..2 {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                egui::Panel::left("probe_panel").show(ui, |ui| ui.label("probe"));
+                stored = PanelState::load(ui.ctx(), panel_id(ui, "probe_panel")).is_some();
+            });
+            // No renderer here to upload the font atlas.
+            output.textures_delta.clear();
+        }
+        assert!(stored);
+    }
 }

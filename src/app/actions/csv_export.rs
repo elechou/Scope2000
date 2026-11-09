@@ -1,5 +1,4 @@
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::mpsc;
 
 use eframe::egui;
@@ -57,7 +56,14 @@ impl ScopeApp {
             .csv
             .screenshot_save_rx
             .as_ref()
-            .and_then(|rx| rx.try_recv().ok());
+            .and_then(|rx| match rx.try_recv() {
+                Ok(result) => Some(result),
+                Err(mpsc::TryRecvError::Empty) => None,
+                // egui dropped the request without capturing a frame.
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    Some(Err("no frame was captured".to_owned()))
+                }
+            });
         if let Some(result) = result {
             self.csv.screenshot_save_rx = None;
             match result {
@@ -69,28 +75,6 @@ impl ScopeApp {
                     .log
                     .push(LogLevel::Error, format!("Screenshot save failed: {error}")),
             }
-        }
-    }
-
-    pub(in crate::app) fn poll_csv_screenshot(&mut self, ctx: &egui::Context) {
-        let image = ctx.input(|input| {
-            input
-                .events
-                .iter()
-                .filter_map(|event| {
-                    if let egui::Event::Screenshot { image, .. } = event {
-                        Some(Arc::clone(image))
-                    } else {
-                        None
-                    }
-                })
-                .next_back()
-        });
-
-        if let Some(image) = image
-            && let Some(path) = self.csv.pending_screenshot_path.take()
-        {
-            self.csv.screenshot_save_rx = Some(spawn_screenshot_write(path, image));
         }
     }
 
@@ -151,9 +135,7 @@ impl ScopeApp {
     ) {
         self.csv.save_rx = Some(spawn_csv_write(csv_path, snapshot));
         if let Some(path) = screenshot_path {
-            self.csv.pending_screenshot_path = Some(path);
-            ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(egui::UserData::default()));
-            ctx.request_repaint();
+            self.csv.screenshot_save_rx = Some(request_screenshot_write(ctx, path));
         }
     }
 
@@ -163,7 +145,7 @@ impl ScopeApp {
         }
 
         let mut action = None;
-        egui::Modal::new("csv_overwrite_modal".into()).show(ui.ctx(), |ui| {
+        egui::Modal::new(egui::Id::unique("csv_overwrite_modal")).show(ui.ctx(), |ui| {
             ui.set_width(400.0);
             ui.vertical_centered(|ui| {
                 ui.add_space(8.0);
@@ -256,14 +238,19 @@ fn write_screenshot_png(path: &Path, image: &egui::ColorImage) -> Result<(), Str
     .map_err(|error| error.to_string())
 }
 
-fn spawn_screenshot_write(
+/// Screenshot the next frame and write it to `path` off the UI thread.
+fn request_screenshot_write(
+    ctx: &egui::Context,
     path: PathBuf,
-    image: Arc<egui::ColorImage>,
 ) -> mpsc::Receiver<Result<PathBuf, String>> {
     let (tx, rx) = mpsc::channel();
-    std::thread::spawn(move || {
-        let result = write_screenshot_png(&path, &image).map(|()| path);
-        let _ = tx.send(result);
+    let repaint = ctx.clone();
+    ctx.request_screenshot(move |image| {
+        std::thread::spawn(move || {
+            let result = write_screenshot_png(&path, &image).map(|()| path);
+            let _ = tx.send(result);
+            repaint.request_repaint();
+        });
     });
     rx
 }

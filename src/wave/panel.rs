@@ -359,7 +359,7 @@ fn show_wave_control_settings_popup(ui: &egui::Ui, wave: &mut WaveState, anchor:
         return;
     }
 
-    let popup_id = egui::Id::new("wave_control_settings_popup");
+    let popup_id = egui::Id::unique("wave_control_settings_popup");
     let popup_width = WAVE_CONTROL_SETTINGS_POPUP_WIDTH;
     let pos = settings_popup_pos(ui, anchor, popup_width);
 
@@ -675,9 +675,7 @@ pub fn show_csv_export(
     theme::section_header(ui, "CSV Export");
     ui.add_space(4.0);
 
-    let saving = csv.save_rx.is_some()
-        || csv.pending_screenshot_path.is_some()
-        || csv.screenshot_save_rx.is_some();
+    let saving = csv.save_rx.is_some() || csv.screenshot_save_rx.is_some();
 
     // ---- Button row: [Save Data / Ultra Fast Snapshot (wide)] [gear (icon)] ----
     let gear_rect = ui
@@ -734,7 +732,7 @@ fn show_csv_settings_popup(ui: &egui::Ui, csv: &mut CsvState, anchor: egui::Rect
         return;
     }
 
-    let popup_id = egui::Id::new("csv_settings_popup");
+    let popup_id = egui::Id::unique("csv_settings_popup");
     let pos = settings_popup_pos(ui, anchor, CSV_SETTINGS_POPUP_WIDTH);
 
     let resp = egui::Area::new(popup_id)

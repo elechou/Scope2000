@@ -551,7 +551,7 @@ impl eframe::App for ScopeApp {
         }
 
         if std::mem::take(&mut self.ui.apply_panel_sizes) {
-            self.apply_saved_panel_sizes(ui.ctx());
+            self.apply_saved_panel_sizes(ui);
         }
 
         crate::ui::modals::handle_close_guard(ui, &self.hardware, &mut self.ui);
@@ -629,21 +629,22 @@ impl eframe::App for ScopeApp {
             }
         }
 
-        theme::pretick_panel_animation(ui.ctx(), "console_panel", self.ui.show_console_panel);
+        theme::pretick_panel_animation(ui, "console_panel", self.ui.show_console_panel);
         let mut show_console = self.ui.show_console_panel;
+        let console_resizing = theme::panel_resize_dragged(ui, "console_panel");
         egui::Panel::bottom("console_panel")
             .resizable(true)
             .default_size(250.0)
             .min_size(80.0)
             .frame(theme::side_panel_frame())
             .show_collapsible(ui, &mut show_console, |ui| {
-                crate::console::panel::show(ui, &mut self.log);
+                crate::console::panel::show(ui, &mut self.log, console_resizing);
             });
         self.ui.show_console_panel = show_console;
 
         self.viewport.drop_hover_panel = false;
         self.viewport.drop_action = None;
-        theme::pretick_panel_animation(ui.ctx(), "system_panel", self.ui.show_system_panel);
+        theme::pretick_panel_animation(ui, "system_panel", self.ui.show_system_panel);
         let mut show_system = self.ui.show_system_panel;
         egui::Panel::left("system_panel")
             .resizable(false)
@@ -729,7 +730,6 @@ impl eframe::App for ScopeApp {
                     None
                 };
                 self.poll_csv_save();
-                self.poll_csv_screenshot(ui.ctx());
                 if let Some(action) = crate::wave::panel::show_csv_export(
                     ui,
                     &mut self.csv,
@@ -786,7 +786,7 @@ impl eframe::App for ScopeApp {
                 }
             });
 
-        theme::pretick_panel_animation(ui.ctx(), "selection_panel", self.ui.show_selection_panel);
+        theme::pretick_panel_animation(ui, "selection_panel", self.ui.show_selection_panel);
         let mut show_selection = self.ui.show_selection_panel;
         egui::Panel::right("selection_panel")
             .resizable(true)
@@ -819,7 +819,7 @@ impl eframe::App for ScopeApp {
             .frame(egui::Frame::default().fill(theme::BG_BODY))
             .show(ui, |ui| self.render_viewport(ui));
 
-        self.record_panel_sizes(ui.ctx());
+        self.record_panel_sizes(ui);
         self.poll_workspace_autosave(ui.ctx());
     }
 }

@@ -1,6 +1,6 @@
 use eframe::egui;
 use egui::Vec2;
-use egui_plot::{Axis, Legend, Line, LineStyle, VLine};
+use egui_plot::{Axis, ItemId, Legend, Line, LineStyle, VLine};
 use egui_tiles::TileId;
 
 use super::MyTilesDelegate;
@@ -16,8 +16,11 @@ const MIN_Y_AXIS_THICKNESS: f32 = 36.0;
 const TRIGGER_ITEM_LABEL: &str = "Trigger";
 const TRIGGER_ITEM_ID_SALT: &str = "scope2000_trigger_marker";
 
-fn trigger_item_id(tile_id: TileId) -> egui::Id {
-    egui::Id::new((TRIGGER_ITEM_ID_SALT, tile_id.0))
+/// What the trigger marker's plot `ItemId` hashes from. Hand this, not a
+/// finished `ItemId`, to `.id()`: `.id()` hashes its argument, so an `ItemId`
+/// would be hashed twice and never match the legend's hidden set.
+fn trigger_item_key(tile_id: TileId) -> (&'static str, u64) {
+    (TRIGGER_ITEM_ID_SALT, tile_id.0)
 }
 
 fn axis_bounds_for_layout(
@@ -111,8 +114,8 @@ impl<'a> MyTilesDelegate<'a> {
         tile_id: TileId,
         pane: &mut crate::wave::pane::ViewPane,
     ) -> egui_tiles::UiResponse {
-        let plot_id = egui::Id::new(("scope2000_plot", tile_id));
-        let trigger_item_id = trigger_item_id(tile_id);
+        let plot_id = egui::Id::unique(("scope2000_plot", tile_id));
+        let trigger_item_id = ItemId::new(trigger_item_key(tile_id));
 
         let had_plot_memory = if let Some(mut mem) = egui_plot::PlotMemory::load(ui.ctx(), plot_id)
         {
@@ -121,7 +124,7 @@ impl<'a> MyTilesDelegate<'a> {
                 mem.hidden_items.insert(trigger_item_id);
             }
             for s in pane.series.iter().filter(|s| !s.visible) {
-                mem.hidden_items.insert(egui::Id::new(s.label()));
+                mem.hidden_items.insert(ItemId::new(s.label()));
             }
             mem.store(ui.ctx(), plot_id);
             true
@@ -280,7 +283,7 @@ impl<'a> MyTilesDelegate<'a> {
                     if let Some(x) = trigger_x {
                         plot_ui.vline(
                             VLine::new(TRIGGER_ITEM_LABEL, x)
-                                .id(trigger_item_id)
+                                .id(trigger_item_key(tile_id))
                                 .color(theme::YELLOW)
                                 .style(LineStyle::dashed_dense())
                                 .width(1.0_f32)
@@ -290,7 +293,7 @@ impl<'a> MyTilesDelegate<'a> {
 
                     for (name, color, points, width, _) in &series_data {
                         if !points.is_empty() {
-                            let item_id = egui::Id::new(name.as_str());
+                            let item_id = ItemId::new(name.as_str());
                             let is_highlighted = highlight_var
                                 .is_some_and(|(tid, vid)| tid == tile_id && vid == item_id);
                             plot_ui.line(
@@ -346,7 +349,7 @@ impl<'a> MyTilesDelegate<'a> {
                 pane.properties.trigger_visible = !mem.hidden_items.contains(&trigger_item_id);
             }
             for s in pane.series.iter_mut() {
-                let id = egui::Id::new(s.label());
+                let id = ItemId::new(s.label());
                 s.visible = !mem.hidden_items.contains(&id);
             }
         }
@@ -375,5 +378,26 @@ impl<'a> MyTilesDelegate<'a> {
         }
 
         egui_tiles::UiResponse::None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use egui_plot::{PlotItem, PlotPoints};
+
+    use super::*;
+
+    /// Visibility sync and hover highlight key plot items by these ids.
+    #[test]
+    fn plot_item_ids_match_their_keys() {
+        let tile_id = TileId::from_u64(7);
+        let marker = VLine::new(TRIGGER_ITEM_LABEL, 0.0).id(trigger_item_key(tile_id));
+        assert_eq!(
+            PlotItem::id(&marker),
+            ItemId::new(trigger_item_key(tile_id))
+        );
+
+        let series = Line::new("v_dc", PlotPoints::default());
+        assert_eq!(PlotItem::id(&series), ItemId::new("v_dc"));
     }
 }

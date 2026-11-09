@@ -28,7 +28,7 @@ pub fn show(
 
     let mut action = None;
     egui::Window::new("Current Zeroing")
-        .id(egui::Id::new("current_sensor_calibration_window"))
+        .id(egui::Id::unique("current_sensor_calibration_window"))
         .open(&mut ui_state.show_current_sensor_calibration)
         .pivot(egui::Align2::CENTER_CENTER)
         .default_pos(ui.ctx().content_rect().center())
@@ -48,7 +48,7 @@ pub fn show(
         });
 
     if calibration.show_commit_confirmation {
-        egui::Modal::new("current_sensor_calibration_commit_confirm".into()).show(ui.ctx(), |ui| {
+        egui::Modal::new(egui::Id::unique("current_sensor_calibration_commit_confirm")).show(ui.ctx(), |ui| {
             ui.set_width(360.0);
             ui.add_space(8.0);
             theme::modal_title(ui, "Commit Current Zeroing Reference?");
