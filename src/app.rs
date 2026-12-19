@@ -581,6 +581,13 @@ impl eframe::App for ScopeApp {
                 .request_repaint_after(LOCAL_METADATA_REFRESH_PERIOD);
         }
         self.show_project_modals(ui);
+        crate::ui::modals::show_clear_dataframe_modal(
+            ui,
+            &mut self.ui,
+            &mut self.viewport.tree,
+            &mut self.viewport.selection,
+        );
+        self.show_text_import_window(ui.ctx());
 
         let recent_projects: Vec<String> = self
             .project

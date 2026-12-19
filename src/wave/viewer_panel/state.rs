@@ -14,4 +14,6 @@ pub struct ViewportPanelState<'a> {
     pub drop_hover_panel: &'a mut bool,
     pub drop_action: &'a mut Option<dnd::DropAction>,
     pub pending_clear_dataframe: &'a mut Option<egui_tiles::TileId>,
+    /// Output: the Dataframe whose "Add from Text" button was clicked.
+    pub text_import_request: &'a mut Option<egui_tiles::TileId>,
 }

@@ -320,10 +320,9 @@ fn show_pane_selection(
         ui.add_space(4.0);
         ui.separator();
         ui.add_space(4.0);
-        let has_vars = !series.is_empty();
         if theme::action_button_response_w(
             ui,
-            "Add Variables from Text",
+            "Add from Text",
             theme::WIDGET_BG,
             can_edit_variable_refs,
             ui.available_width(),
@@ -335,12 +334,10 @@ fn show_pane_selection(
             ui.ctx().request_repaint();
         }
         ui.add_space(4.0);
-        let has_duplicates = vp.tree.tiles.get(tile_id).is_some_and(
-            |t| matches!(t, egui_tiles::Tile::Pane(p) if p.has_dataframe_duplicates()),
-        );
+        let has_vars = !series.is_empty();
         if theme::action_button_response_w(
             ui,
-            "Remove Duplicates",
+            "Auto Arrange",
             theme::WIDGET_BG,
             can_edit_variable_refs && has_duplicates,
             ui.available_width(),
@@ -868,7 +865,7 @@ mod tests {
         };
         let button_pos = |out: &egui::FullOutput| {
             out.shapes.iter().find_map(|s| match &s.shape {
-                egui::Shape::Text(t) if t.galley.text() == "Add Variables from Text" => {
+                egui::Shape::Text(t) if t.galley.text() == "Add from Text" => {
                     Some(t.visual_bounding_rect().center())
                 }
                 _ => None,
@@ -884,7 +881,7 @@ mod tests {
         selection = Selection::Pane(table);
         run_frame(vec![], &mut selection, &mut text_import_request);
         let out = run_frame(vec![], &mut selection, &mut text_import_request);
-        let pos = button_pos(&out).expect("Add Variables from Text button");
+        let pos = button_pos(&out).expect("Add from Text button");
         let button = |pressed| Event::PointerButton {
             pos,
             button: egui::PointerButton::Primary,
@@ -921,6 +918,7 @@ mod tests {
         let mut drop_hover_panel = false;
         let mut drop_action = None;
         let mut pending_clear = None;
+        let mut text_import_request = None;
 
         let mut run_frame = |events, tree: &mut egui_tiles::Tree<ViewPane>| {
             let input = egui::RawInput {
@@ -942,6 +940,7 @@ mod tests {
                             drop_hover_panel: &mut drop_hover_panel,
                             drop_action: &mut drop_action,
                             pending_clear_dataframe: &mut pending_clear,
+                            text_import_request: &mut text_import_request,
                         };
                         show_selection_panel(ui, &mut vp, &InspectorState::default(), true);
                     });

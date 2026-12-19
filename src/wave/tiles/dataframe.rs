@@ -245,6 +245,40 @@ fn next_free_row_in_col(pane: &ViewPane, col: usize) -> usize {
         .map_or(0, |last| last + 1)
 }
 
+/// Append variables below the table's last occupied cell, in the order
+/// given. Names the table already holds are skipped. Returns how many were
+/// added.
+///
+/// "Last" follows reading order: the bottom of the rightmost column that has
+/// rows, so a multi-column table keeps growing where it currently ends.
+pub(crate) fn append_dataframe_vars(pane: &mut ViewPane, names: &[String]) -> usize {
+    ensure_dataframe_cells(pane);
+    let col = pane
+        .series
+        .iter()
+        .filter(|s| s.visible)
+        .filter_map(|s| s.table_col)
+        .max()
+        .unwrap_or(0);
+    let mut row = next_free_row_in_col(pane, col);
+    let mut added = 0;
+    for name in names {
+        if pane.series.iter().any(|s| &s.var_name == name) {
+            continue;
+        }
+        let mut entry = SeriesConfig::new(name.clone(), pane::default_color(pane.series.len()));
+        entry.table_col = Some(col);
+        entry.table_row = Some(row);
+        pane.series.push(entry);
+        row += 1;
+        added += 1;
+    }
+    if added > 0 {
+        sort_dataframe_series(pane);
+    }
+    added
+}
+
 fn ensure_dataframe_cells(pane: &mut ViewPane) {
     pane.properties.dataframe.normalize();
     let max_col = pane.properties.dataframe.column_count - 1;
@@ -1072,6 +1106,53 @@ mod tests {
                 pane = ViewPane::new("Wave", PaneKind::TimeSeries);
             }
         }
+    }
+
+    #[test]
+    fn append_adds_below_the_last_row_and_skips_names_already_present() {
+        let cells = |pane: &ViewPane| -> Vec<(usize, usize, String)> {
+            pane.series
+                .iter()
+                .map(|s| {
+                    (
+                        s.table_col.unwrap(),
+                        s.table_row.unwrap(),
+                        s.var_name.clone(),
+                    )
+                })
+                .collect()
+        };
+        let names = |list: &[&str]| -> Vec<String> { list.iter().map(|s| s.to_string()).collect() };
+
+        // Empty table: starts at the top of the first column.
+        let mut pane = ViewPane::new("Live", PaneKind::Dataframe);
+        assert_eq!(append_dataframe_vars(&mut pane, &names(&["b", "a"])), 2);
+        assert_eq!(cells(&pane), [(0, 0, "b".into()), (0, 1, "a".into())]);
+
+        // A blank row left by the operator stays; new rows go after the last one.
+        assert!(move_dataframe_series(&mut pane, 1, 0, 3));
+        assert_eq!(
+            append_dataframe_vars(&mut pane, &names(&["a", "c", "c"])),
+            1
+        );
+        assert_eq!(
+            cells(&pane),
+            [(0, 0, "b".into()), (0, 3, "a".into()), (0, 4, "c".into())]
+        );
+
+        // Two columns in use: the table ends at the bottom of the second.
+        pane.set_dataframe_column_count(3);
+        assert!(move_dataframe_series(&mut pane, 2, 1, 0));
+        assert_eq!(append_dataframe_vars(&mut pane, &names(&["d"])), 1);
+        assert_eq!(
+            cells(&pane),
+            [
+                (0, 0, "b".into()),
+                (0, 3, "a".into()),
+                (1, 0, "c".into()),
+                (1, 1, "d".into())
+            ]
+        );
     }
 
     #[test]

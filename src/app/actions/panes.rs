@@ -1,3 +1,5 @@
+use eframe::egui;
+
 use crate::app::ScopeApp;
 use crate::wave::pane::{PaneKind, ViewPane};
 
@@ -61,6 +63,44 @@ impl ScopeApp {
         self.ui.pending_clear_dataframe = None;
         self.reset_text_import();
         self.add_dataframe_with(&names);
+    }
+
+    /// The "Add Variables from Text" window, opened from a Dataframe's
+    /// Selection panel. Runs before the panels so an import is on screen in
+    /// the same frame; the new rows are picked up by `sync_dataframe_pins`.
+    pub(in crate::app) fn show_text_import_window(&mut self, ctx: &egui::Context) {
+        if let Some(tile_id) = self.ui.text_import_request.take() {
+            self.ui.text_import.open_for(tile_id);
+        }
+        if !self.project_policy().edit_variable_refs {
+            self.ui.text_import.close();
+        }
+        let Some(imported) =
+            self.ui
+                .text_import
+                .show(ctx, &mut self.viewport.tree, &self.inspector)
+        else {
+            return;
+        };
+        let noun = if imported.added == 1 {
+            "variable"
+        } else {
+            "variables"
+        };
+        self.log.push(
+            crate::console::LogLevel::Notice,
+            format!(
+                "Added {} {noun} to \"{}\" from text",
+                imported.added, imported.pane_name
+            ),
+        );
+    }
+
+    /// Tile ids are only meaningful within one layout: close the window
+    /// whenever the layout is replaced.
+    pub(in crate::app) fn reset_text_import(&mut self) {
+        self.ui.text_import_request = None;
+        self.ui.text_import.close();
     }
 
     /// Refresh the union of variables the Dataframe panes show. Returns

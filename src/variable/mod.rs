@@ -1,4 +1,6 @@
 pub mod panel;
+pub mod text_match;
+
 
 use std::cmp::Ordering;
 use std::collections::HashMap;

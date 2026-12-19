@@ -30,6 +30,13 @@ pub(crate) struct UiState {
     pub apply_script_window_rect: bool,
     /// Keep refreshing Dataframe rows at their configured intervals.
     pub varmap_continuous_refresh: bool,
+    /// When Some, the "Clear Dataframe" confirmation modal is open for this pane.
+    pub pending_clear_dataframe: Option<egui_tiles::TileId>,
+    /// Set by a Dataframe's "Add Variables from Text" button; opens the window
+    /// below for that pane at the start of the next frame.
+    pub text_import_request: Option<egui_tiles::TileId>,
+    /// The "Add Variables from Text" window (floating, shadow-free).
+    pub text_import: crate::ui::text_import::TextImportState,
     pub data_panel_width: Option<f32>,
     pub selection_panel_width: Option<f32>,
     pub console_height: Option<f32>,
@@ -89,6 +96,9 @@ impl Default for UiState {
             script_window_rect: None,
             apply_script_window_rect: false,
             varmap_continuous_refresh: true,
+            pending_clear_dataframe: None,
+            text_import_request: None,
+            text_import: Default::default(),
             data_panel_width: None,
             selection_panel_width: None,
             console_height: None,
