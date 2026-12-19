@@ -2,7 +2,7 @@ use crate::app::ScopeApp;
 use crate::wave::pane::{PaneKind, ViewPane};
 
 impl ScopeApp {
-    pub(in crate::app) fn add_pane(&mut self, kind: PaneKind) {
+    pub(in crate::app) fn add_pane(&mut self, kind: PaneKind) -> egui_tiles::TileId {
         let number = Self::next_pane_number(&self.viewport.tree.tiles, kind);
         let name = format!("{} {}", kind.label(), number);
         let id = self
@@ -23,8 +23,65 @@ impl ScopeApp {
             false
         };
         if !added {
-            let root = self.viewport.tree.tiles.insert_vertical_tile(vec![id]);
+            let children = self.viewport.tree.root.into_iter().chain([id]).collect();
+            let root = self.viewport.tree.tiles.insert_vertical_tile(children);
             self.viewport.tree.root = Some(root);
         }
+        self.viewport
+            .tree
+            .make_active(|candidate, _| candidate == id);
+        id
+    }
+
+    /// Add a Dataframe pane listing `names`; nothing without any names.
+    pub(in crate::app) fn add_dataframe_with(&mut self, names: &[String]) {
+        if names.is_empty() {
+            return;
+        }
+        let id = self.add_pane(PaneKind::Dataframe);
+        if let Some(egui_tiles::Tile::Pane(pane)) = self.viewport.tree.tiles.get_mut(id) {
+            crate::wave::tiles::append_dataframe_vars(pane, names);
+        }
+    }
+
+    /// Back to the default layout. The variables the Dataframes showed are
+    /// kept, collected in one fresh Dataframe.
+    pub(in crate::app) fn reset_layout(&mut self) {
+        let mut names = Vec::new();
+        let mut tiles: Vec<_> = self.viewport.tree.tiles.iter().collect();
+        tiles.sort_by_key(|(id, _)| id.0);
+        for (_, tile) in tiles {
+            if let egui_tiles::Tile::Pane(pane) = tile
+                && pane.kind == PaneKind::Dataframe
+            {
+                names.extend(pane.series.iter().map(|series| series.var_name.clone()));
+            }
+        }
+        self.viewport.reset_layout();
+        self.ui.pending_clear_dataframe = None;
+        self.reset_text_import();
+        self.add_dataframe_with(&names);
+    }
+
+    /// Refresh the union of variables the Dataframe panes show. Returns
+    /// whether it changed.
+    pub(in crate::app) fn sync_dataframe_pins(&mut self) -> bool {
+        let mut indexes = Vec::new();
+        for (_, tile) in self.viewport.tree.tiles.iter() {
+            if let egui_tiles::Tile::Pane(pane) = tile
+                && pane.kind == PaneKind::Dataframe
+            {
+                indexes.extend(
+                    pane.series
+                        .iter()
+                        .filter_map(|series| self.inspector.index_by_name(&series.var_name)),
+                );
+            }
+        }
+        indexes.sort_unstable();
+        indexes.dedup();
+        let changed = self.inspector.pinned != indexes;
+        self.inspector.pinned = indexes;
+        changed
     }
 }

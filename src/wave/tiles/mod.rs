@@ -43,6 +43,10 @@ pub struct MyTilesDelegate<'a> {
     pub scope_channel_names: HashSet<String>,
     /// Set when a pane's drop zone is hovered with a valid drag payload.
     pub drop_hover_tile: Option<TileId>,
+    /// True when the active drop hover is an in-pane reorder/column-transfer
+    /// inside a Dataframe (the cell itself renders the indicator, and the drag
+    /// pill should display a Move action).
+    pub drop_hover_is_internal_move: bool,
     /// Which curve to highlight: (pane_id, var_id). Merged from blueprint hover + plot hover.
     pub highlight_var: Option<(TileId, egui_plot::ItemId)>,
     /// Output: plot curve/legend hover detected this frame.

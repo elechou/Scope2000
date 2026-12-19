@@ -3,8 +3,8 @@ use eframe::egui;
 use crate::theme;
 use crate::variable::InspectorState;
 use crate::wave::pane::{
-    AxisRange, DATAFRAME_DEFAULT_FIXED_DECIMALS, DATAFRAME_MAX_COLUMNS,
-    DATAFRAME_MAX_FLOAT_DECIMALS, DATAFRAME_MAX_REFRESH_INTERVAL_SECS, DATAFRAME_MAX_WIDTH_RATIO,
+    AxisRange, DATAFRAME_MAX_COLUMNS, DATAFRAME_MAX_FLOAT_DECIMALS,
+    DATAFRAME_MAX_REFRESH_INTERVAL_SECS, DATAFRAME_MAX_WIDTH_RATIO,
     DATAFRAME_MIN_REFRESH_INTERVAL_SECS, DATAFRAME_MIN_WIDTH_RATIO, LegendCorner, PaneKind,
 };
 use crate::wave::selection::Selection;
@@ -193,7 +193,6 @@ fn show_pane_selection(
         let mut next_col_count = prev_col_count;
         let mut apply_widths = false;
         let mut auto_arrange = false;
-        let mut remove_duplicates = false;
 
         section_heading(ui, "Table");
         ui.add_space(1.0);
@@ -227,71 +226,26 @@ fn show_pane_selection(
                         }
                     });
                     ui.end_row();
-                });
-        });
-
-        section_heading(ui, "Number format");
-        ui.add_space(1.0);
-        ui.push_id(("dataframe_decimals_props", tile_id), |ui| {
-            let last_decimals_id = egui::Id::unique(("dataframe_last_float_decimals", tile_id));
-            let mut decimals = props
-                .dataframe
-                .float_decimals
-                .unwrap_or_else(|| {
-                    ui.ctx()
-                        .data(|d| d.get_temp::<usize>(last_decimals_id))
-                        .unwrap_or(DATAFRAME_DEFAULT_FIXED_DECIMALS)
-                })
-                .min(DATAFRAME_MAX_FLOAT_DECIMALS);
-            let mut use_fixed_decimals = props.dataframe.float_decimals.is_some();
-
-            egui::Grid::new("dataframe_decimals_grid")
-                .num_columns(2)
-                .spacing([8.0, 2.0])
-                .show(ui, |ui| {
-                    prop_label(ui, "Scientific");
-                    ui.checkbox(&mut props.dataframe.float_scientific, "")
-                        .on_hover_text("Display floating-point values in scientific notation");
-                    ui.end_row();
 
                     prop_label(ui, "Decimals");
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 4.0;
-                        ui.checkbox(&mut use_fixed_decimals, "").on_hover_text(
-                            "Round floating-point values to a fixed number of decimal places (unchecked = natural)",
-                        );
-                        ui.add_space(2.0);
-                        if ui
-                            .add_enabled(
-                                use_fixed_decimals && decimals > 0,
-                                egui::Button::new("-"),
-                            )
-                            .clicked()
-                        {
-                            decimals -= 1;
-                        }
-                        ui.add_enabled(
-                            use_fixed_decimals,
-                            egui::DragValue::new(&mut decimals)
-                                .range(0..=DATAFRAME_MAX_FLOAT_DECIMALS)
-                                .speed(0.1),
-                        );
-                        if ui
-                            .add_enabled(
-                                use_fixed_decimals && decimals < DATAFRAME_MAX_FLOAT_DECIMALS,
-                                egui::Button::new("+"),
-                            )
-                            .clicked()
-                        {
-                            decimals += 1;
-                        }
-                    });
+                    let dec_label = props
+                        .dataframe
+                        .float_decimals
+                        .map_or_else(|| "Auto".to_owned(), |d| d.to_string());
+                    egui::ComboBox::from_id_salt("dataframe_float_decimals")
+                        .selected_text(dec_label)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut props.dataframe.float_decimals, None, "Auto");
+                            for d in 0..=DATAFRAME_MAX_FLOAT_DECIMALS {
+                                ui.selectable_value(
+                                    &mut props.dataframe.float_decimals,
+                                    Some(d),
+                                    d.to_string(),
+                                );
+                            }
+                        });
                     ui.end_row();
                 });
-
-            ui.ctx()
-                .data_mut(|d| d.insert_temp(last_decimals_id, decimals));
-            props.dataframe.float_decimals = use_fixed_decimals.then_some(decimals);
         });
 
         section_heading(ui, "Refresh");
@@ -363,38 +317,10 @@ fn show_pane_selection(
             }
         });
 
-        let has_vars = !series.is_empty();
-        section_heading(ui, "Auto arrange");
-        ui.add_space(2.0);
-        ui.push_id(("dataframe_auto_arrange", tile_id), |ui| {
-            ui.checkbox(
-                &mut props.dataframe.auto_arrange_keep_structs,
-                "Keep structs together",
-            )
-            .on_hover_text("Do not split members of the same struct across columns");
-            ui.checkbox(
-                &mut props.dataframe.auto_arrange_struct_gaps,
-                "Blank lines around structs",
-            )
-            .on_hover_text("Insert an empty row before and after struct groups");
-            ui.add_space(4.0);
-            if theme::action_button_response_w(
-                ui,
-                "Auto Arrange",
-                theme::WIDGET_BG,
-                has_vars,
-                ui.available_width(),
-            )
-            .on_hover_text("Sort variables by name and distribute evenly across columns")
-            .clicked()
-            {
-                auto_arrange = true;
-            }
-        });
-
         ui.add_space(4.0);
         ui.separator();
         ui.add_space(4.0);
+        let has_vars = !series.is_empty();
         if theme::action_button_response_w(
             ui,
             "Add Variables from Text",
@@ -419,10 +345,10 @@ fn show_pane_selection(
             can_edit_variable_refs && has_duplicates,
             ui.available_width(),
         )
-        .on_hover_text("Remove duplicate variables in this Dataframe, keeping the first occurrence")
+        .on_hover_text("Sort variables by name and distribute evenly across columns")
         .clicked()
         {
-            remove_duplicates = true;
+            auto_arrange = true;
         }
         ui.add_space(4.0);
         if theme::action_button_w(
@@ -439,12 +365,7 @@ fn show_pane_selection(
         if let Some(egui_tiles::Tile::Pane(p)) = vp.tree.tiles.get_mut(tile_id) {
             p.properties.dataframe.refresh_interval_secs = props.dataframe.refresh_interval_secs;
             p.properties.dataframe.float_decimals = props.dataframe.float_decimals;
-            p.properties.dataframe.float_scientific = props.dataframe.float_scientific;
             p.properties.dataframe.width_ratio = props.dataframe.width_ratio;
-            p.properties.dataframe.auto_arrange_keep_structs =
-                props.dataframe.auto_arrange_keep_structs;
-            p.properties.dataframe.auto_arrange_struct_gaps =
-                props.dataframe.auto_arrange_struct_gaps;
             p.properties.dataframe.normalize();
             if next_col_count != prev_col_count {
                 p.set_dataframe_column_count(next_col_count);
@@ -454,9 +375,6 @@ fn show_pane_selection(
             }
             if auto_arrange {
                 p.auto_arrange_dataframe();
-            }
-            if remove_duplicates {
-                p.remove_dataframe_duplicates();
             }
         }
     }
@@ -990,7 +908,7 @@ mod tests {
         let mut tiles = egui_tiles::Tiles::default();
         let mut df = ViewPane::new("Dataframe 1", PaneKind::Dataframe);
         df.set_dataframe_column_count(2);
-        assert_eq!(df.properties.dataframe.width_ratio, [1.0, 0.5]);
+        assert_eq!(df.properties.dataframe.width_ratio, [1.0, 1.0]);
         df.properties.dataframe.width_ratio = [3.0, 2.0];
         let tile_id = tiles.insert_pane(df);
         let root = tiles.insert_tab_tile(vec![tile_id]);
@@ -1003,7 +921,6 @@ mod tests {
         let mut drop_hover_panel = false;
         let mut drop_action = None;
         let mut pending_clear = None;
-        let mut text_import_request = None;
 
         let mut run_frame = |events, tree: &mut egui_tiles::Tree<ViewPane>| {
             let input = egui::RawInput {
@@ -1025,7 +942,6 @@ mod tests {
                             drop_hover_panel: &mut drop_hover_panel,
                             drop_action: &mut drop_action,
                             pending_clear_dataframe: &mut pending_clear,
-                            text_import_request: &mut text_import_request,
                         };
                         show_selection_panel(ui, &mut vp, &InspectorState::default(), true);
                     });
@@ -1108,7 +1024,7 @@ mod tests {
         );
         assert_eq!(
             weights_before_apply,
-            vec![1.0, 0.5, 1.0, 0.5],
+            vec![1.0, 1.0, 1.0, 1.0],
             "actual Dataframe widths must not change before clicking Apply"
         );
 

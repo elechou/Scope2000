@@ -29,6 +29,20 @@ impl VarType {
         }
     }
 
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::I16 => "I16",
+            Self::U16 => "U16",
+            Self::I32 => "I32",
+            Self::U32 => "U32",
+            Self::F32 => "F32",
+        }
+    }
+
+    pub fn is_float(self) -> bool {
+        self == Self::F32
+    }
+
     pub fn wire_width(self) -> usize {
         match self {
             Self::I16 | Self::U16 => 2,

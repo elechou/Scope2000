@@ -13,7 +13,7 @@ mod sequencer_window;
 #[path = "settings_window.rs"]
 mod settings_window;
 #[path = "source_commands.rs"]
-mod source_commands;
+pub(in crate::app) mod source_commands;
 #[path = "update.rs"]
 mod update;
 #[path = "workspace.rs"]

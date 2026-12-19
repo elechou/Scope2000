@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use eframe::egui;
 use egui_extras::{Column, TableBuilder};
 use egui_tiles::TileId;
@@ -14,13 +16,19 @@ use crate::wave::dnd::{self, DragSource, DragSurface, DropAction, DropFeedback, 
 use crate::wave::pane::{self, DataframeProperties, SeriesConfig, ViewPane};
 use crate::wave::selection::Selection;
 
-const DATAFRAME_DEFAULT_VALUE_W: f32 = 140.0;
-const DATAFRAME_MIN_NAME_W: f32 = 60.0;
-const DATAFRAME_MIN_VALUE_W: f32 = 125.0;
+const DATAFRAME_MIN_COL_W: f32 = 36.0;
 const DATAFRAME_HEADER_H: f32 = 26.0;
 const DATAFRAME_ROW_H: f32 = 24.0;
 
-fn clamp_dataframe_value_width(value_w: f32, flexible_w: f32) -> f32 {
+/// Compute `[name_w, value_w]` for every `(Variable, Value)` column pair using
+/// uniform per-column weights (`props.column_weights`, len == 2 * column_count).
+fn compute_dataframe_column_widths(
+    props: &mut DataframeProperties,
+    flexible_w: f32,
+) -> Vec<[f32; 2]> {
+    props.normalize();
+    let num_cols = props.column_count;
+    let total_cols = num_cols * 2;
     if flexible_w <= 0.0 {
         return vec![[0.0, 0.0]; num_cols];
     }
@@ -98,10 +106,6 @@ fn apply_column_divider_drag(
     for (slot, &w) in props.column_weights.iter_mut().zip(&widths) {
         *slot = (w * scale).max(1e-4);
     }
-    let min_name = DATAFRAME_MIN_NAME_W.min(flexible_w * 0.5);
-    let max_value = (flexible_w - min_name).max(0.0);
-    let min_value = DATAFRAME_MIN_VALUE_W.min(max_value);
-    value_w.clamp(min_value, max_value)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -142,16 +146,16 @@ fn paint_dataframe_divider(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn show_dataframe_resize_handle(
+fn show_dataframe_resize_handles(
     ui: &mut egui::Ui,
     tile_id: TileId,
+    props: &mut DataframeProperties,
+    pair_widths: &[[f32; 2]],
     table_left: f32,
     table_top: f32,
     header_bottom: f32,
     table_bottom: f32,
     flexible_w: f32,
-    name_w: f32,
-    value_w: f32,
 ) {
     let num_cols = pair_widths.len();
     if flexible_w <= 0.0 || table_bottom <= table_top || num_cols == 0 {
@@ -209,113 +213,88 @@ fn format_dataframe_value(
     }
     if ty.is_float() {
         let v = if value == 0.0 { 0.0 } else { value };
-        if float_scientific {
-            return match float_decimals {
-                Some(decimals) => {
-                    let decimals = decimals.min(pane::DATAFRAME_MAX_FLOAT_DECIMALS);
-                    let formatted = format!("{v:.decimals$e}");
-                    if let Some(exp_pos) = formatted.find('e')
-                        && formatted.starts_with('-')
-                        && formatted[1..exp_pos]
-                            .bytes()
-                            .all(|b| b == b'0' || b == b'.')
-                    {
-                        return formatted[1..].to_owned();
-                    }
-                    formatted
-                }
-                None => format_scientific_short(v),
-            };
+        let formatted = format!("{v:.decimals$}");
+        if formatted.starts_with('-') && formatted[1..].bytes().all(|b| b == b'0' || b == b'.') {
+            return formatted[1..].to_owned();
         }
-        if let Some(decimals) = float_decimals {
-            let decimals = decimals.min(pane::DATAFRAME_MAX_FLOAT_DECIMALS);
-            let formatted = format!("{v:.decimals$}");
-            if formatted.starts_with('-') && formatted[1..].bytes().all(|b| b == b'0' || b == b'.')
-            {
-                return formatted[1..].to_owned();
-            }
-            return formatted;
-        }
+        return formatted;
     }
     format_short_value(value)
 }
 
-/// Floating top-right refresh toolbar rendered in a sublayer above the table,
-/// visually separated from the table underneath by a shadow and rounded bottom-left corner.
-fn show_dataframe_refresh_overlay(
-    ui: &mut egui::Ui,
-    tile_id: TileId,
-    pane_rect: egui::Rect,
-    interval_text: &str,
-    refresh: &mut super::DataframeRefresh,
-) {
-    if pane_rect.width() <= 0.0 || pane_rect.height() <= 0.0 {
-        return;
+fn format_interval_secs(secs: f32) -> String {
+    let text = format!("{secs:.2}");
+    if text.contains('.') {
+        text.trim_end_matches('0').trim_end_matches('.').to_owned()
+    } else {
+        text
     }
-    let id = ui.scope_id().with(("dataframe_value_width_v1", tile_id));
-    let handle_x = table_left + name_w;
-    let line_rect = egui::Rect::from_min_max(
-        egui::pos2(handle_x, table_top),
-        egui::pos2(handle_x, table_bottom),
-    )
-    .expand(ui.style().interaction.resize_grab_radius_side);
-    let response = ui.interact(
-        line_rect,
-        ui.scope_id().with(("dataframe_resize_handle", tile_id)),
-        egui::Sense::click_and_drag(),
-    );
-    if response.dragged()
-        && let Some(pointer) = ui.ctx().pointer_latest_pos()
-    {
-        let next_value_w =
-            clamp_dataframe_value_width(value_w - (pointer.x - handle_x), flexible_w);
-        ui.data_mut(|data| data.insert_temp(id, next_value_w));
-        ui.ctx().request_repaint();
-    }
-    if response.hovered() || response.dragged() {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeColumn);
-    }
-    theme::paint_table_column_divider(
-        ui,
-        handle_x,
-        table_top,
-        header_bottom,
-        table_bottom,
-        response.hovered(),
-        response.dragged(),
-    );
 }
 
-fn ensure_dataframe_rows(pane: &mut ViewPane) {
-    let mut next_row = pane
-        .series
+fn sort_dataframe_series(pane: &mut ViewPane) {
+    pane.series
+        .sort_by_key(|s| (s.table_col.unwrap_or(0), s.table_row.unwrap_or(usize::MAX)));
+}
+
+fn next_free_row_in_col(pane: &ViewPane, col: usize) -> usize {
+    pane.series
         .iter()
+        .filter(|s| s.table_col.unwrap_or(0) == col)
         .filter_map(|s| s.table_row)
         .max()
-        .map_or(0, |last| last + 1);
-    for series in &mut pane.series {
-        if series.table_row.is_none() {
-            series.table_row = Some(next_row);
-            next_row += 1;
+        .map_or(0, |last| last + 1)
+}
+
+fn ensure_dataframe_cells(pane: &mut ViewPane) {
+    pane.properties.dataframe.normalize();
+    let max_col = pane.properties.dataframe.column_count - 1;
+
+    // Fold any out-of-range column entries into the last valid column.
+    let has_overflow = pane
+        .series
+        .iter()
+        .any(|s| s.table_col.unwrap_or(0) > max_col);
+    if has_overflow {
+        let count = pane.properties.dataframe.column_count;
+        pane.set_dataframe_column_count(count);
+    }
+
+    // Track next free row per column for any entries missing `table_row`.
+    let mut next_rows = vec![0usize; pane.properties.dataframe.column_count];
+    for s in &pane.series {
+        let col = s.table_col.unwrap_or(0).min(max_col);
+        if let Some(row) = s.table_row {
+            next_rows[col] = next_rows[col].max(row + 1);
+        }
+    }
+    for s in &mut pane.series {
+        let col = s.table_col.unwrap_or(0).min(max_col);
+        if s.table_col.is_none() {
+            s.table_col = Some(col);
+        }
+        if s.table_row.is_none() {
+            s.table_row = Some(next_rows[col]);
+            next_rows[col] += 1;
         }
     }
 }
 
-fn make_dataframe_room(pane: &mut ViewPane, start_row: usize, count: usize) {
+fn make_dataframe_room(pane: &mut ViewPane, col: usize, start_row: usize, count: usize) {
     if count == 0 {
         return;
     }
     if let Some(first_collision) = pane
         .series
         .iter()
-        .filter(|s| s.visible)
+        .filter(|s| s.visible && s.table_col.unwrap_or(0) == col)
         .filter_map(|s| s.table_row)
         .filter(|&row| row >= start_row && row < start_row + count)
         .min()
     {
         let shift = start_row + count - first_collision;
         for s in &mut pane.series {
-            if let Some(row) = &mut s.table_row
+            if s.table_col.unwrap_or(0) == col
+                && let Some(row) = &mut s.table_row
                 && *row >= first_collision
             {
                 *row += shift;
@@ -324,8 +303,14 @@ fn make_dataframe_room(pane: &mut ViewPane, start_row: usize, count: usize) {
     }
 }
 
-fn apply_dataframe_pick(pane: &mut ViewPane, row_index: usize, picked_names: &[String]) -> bool {
-    ensure_dataframe_rows(pane);
+fn apply_dataframe_pick(
+    pane: &mut ViewPane,
+    col_index: usize,
+    row_index: usize,
+    picked_names: &[String],
+) -> bool {
+    ensure_dataframe_cells(pane);
+    let col_index = col_index.min(pane.properties.dataframe.column_count - 1);
 
     let mut unique_names = Vec::new();
     for name in picked_names {
@@ -337,10 +322,9 @@ fn apply_dataframe_pick(pane: &mut ViewPane, row_index: usize, picked_names: &[S
         return false;
     }
 
-    let existing_idx = pane
-        .series
-        .iter()
-        .position(|s| s.visible && s.table_row == Some(row_index));
+    let existing_idx = pane.series.iter().position(|s| {
+        s.visible && s.table_col.unwrap_or(0) == col_index && s.table_row == Some(row_index)
+    });
 
     let filtered: Vec<String> = unique_names
         .into_iter()
@@ -357,7 +341,7 @@ fn apply_dataframe_pick(pane: &mut ViewPane, row_index: usize, picked_names: &[S
     }
 
     let old = existing_idx.map(|idx| pane.series.remove(idx));
-    make_dataframe_room(pane, row_index, filtered.len());
+    make_dataframe_room(pane, col_index, row_index, filtered.len());
 
     for (offset, name) in filtered.into_iter().enumerate() {
         let row = row_index + offset;
@@ -367,33 +351,82 @@ fn apply_dataframe_pick(pane: &mut ViewPane, row_index: usize, picked_names: &[S
             let color = pane::default_color(pane.series.len());
             SeriesConfig::new(name, color)
         };
+        entry.table_col = Some(col_index);
         entry.table_row = Some(row);
         pane.series.push(entry);
     }
-    pane.series
-        .sort_by_key(|s| s.table_row.unwrap_or(usize::MAX));
+    sort_dataframe_series(pane);
     true
 }
 
-fn move_dataframe_series_to_row(
+fn move_dataframe_series(
     pane: &mut ViewPane,
     series_index: usize,
+    target_col: usize,
     target_row: usize,
 ) -> bool {
-    ensure_dataframe_rows(pane);
-    let Some(current_row) = pane.series.get(series_index).and_then(|s| s.table_row) else {
+    ensure_dataframe_cells(pane);
+    let target_col = target_col.min(pane.properties.dataframe.column_count - 1);
+    let Some(entry) = pane.series.get(series_index) else {
         return false;
     };
-    if current_row == target_row {
+    let current_col = entry.table_col.unwrap_or(0);
+    let Some(current_row) = entry.table_row else {
+        return false;
+    };
+    if current_col == target_col && current_row == target_row {
         return false;
     }
     let mut item = pane.series.remove(series_index);
-    make_dataframe_room(pane, target_row, 1);
+    make_dataframe_room(pane, target_col, target_row, 1);
+    item.table_col = Some(target_col);
     item.table_row = Some(target_row);
     pane.series.push(item);
-    pane.series
-        .sort_by_key(|s| s.table_row.unwrap_or(usize::MAX));
+    sort_dataframe_series(pane);
     true
+}
+
+fn column_for_pointer_x(pointer_x: f32, table_left: f32, pair_widths: &[[f32; 2]]) -> usize {
+    let mut x = table_left;
+    for (c, &[name_w, value_w]) in pair_widths.iter().enumerate() {
+        x += name_w + value_w;
+        if pointer_x < x || c + 1 == pair_widths.len() {
+            return c;
+        }
+    }
+    0
+}
+
+fn paint_value_cell(
+    ui: &mut egui::Ui,
+    text: Option<&str>,
+    height: f32,
+    draggable: bool,
+) -> egui::Response {
+    let sense = if draggable {
+        egui::Sense::click_and_drag()
+    } else {
+        egui::Sense::hover()
+    };
+    let (rect, response) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width().max(0.0), height), sense);
+    if let Some(text) = text
+        && ui.is_rect_visible(rect)
+    {
+        let font_id = egui::TextStyle::Monospace.resolve(ui.style());
+        let mut painter = ui.painter().clone();
+        let pad = 8.0_f32.min(rect.width() * 0.5);
+        let text_clip = rect.shrink2(egui::vec2(pad, 0.0));
+        painter.set_clip_rect(ui.clip_rect().intersect(text_clip));
+        painter.text(
+            rect.left_center() + egui::vec2(8.0, 0.0),
+            egui::Align2::LEFT_CENTER,
+            text,
+            font_id,
+            theme::TEXT_DEFAULT,
+        );
+    }
+    response
 }
 
 impl<'a> MyTilesDelegate<'a> {
@@ -458,7 +491,6 @@ impl<'a> MyTilesDelegate<'a> {
         ensure_dataframe_cells(pane);
         let num_cols = pane.properties.dataframe.column_count;
         let float_decimals = pane.properties.dataframe.float_decimals;
-        let float_scientific = pane.properties.dataframe.float_scientific;
         let interval_text = format_interval_secs(pane.properties.dataframe.refresh_interval_secs);
         let can_edit_refs = self.can_edit_variable_refs;
 
@@ -473,12 +505,15 @@ impl<'a> MyTilesDelegate<'a> {
         let last_occupied = cells.keys().map(|&(_, row)| row).max();
         let total_rows =
             last_occupied.map_or(TRAILING_EMPTY_ROWS, |last| last + 1 + TRAILING_EMPTY_ROWS);
-        let picker_owner = VarPickerOwner::Dataframe(tile_id);
 
         let mut remove = None;
-        let mut reorder = None;
-        let mut toggle_picker: Option<(usize, egui::Rect)> = None;
-        let mut active_picker_anchor: Option<egui::Rect> = None;
+        let mut reorder: Option<(usize, usize, usize)> = None;
+        let mut move_to_col: Option<(usize, usize)> = None;
+        let mut cell_drop: Option<(VarDragPayload, usize, usize)> = None;
+        let mut toggle_picker: Option<(usize, usize, egui::Rect)> = None;
+        let mut active_picker: Option<(usize, egui::Rect)> = None;
+        let mut saved_table_left = 0.0_f32;
+        let mut saved_pair_widths: Vec<[f32; 2]> = Vec::new();
 
         let (inner_resp, payload) =
             ui.dnd_drop_zone::<VarDragPayload, _>(egui::Frame::default(), |ui| {
@@ -490,7 +525,10 @@ impl<'a> MyTilesDelegate<'a> {
                 let table_x_range = rect.x_range();
                 let header_bottom = table_top + DATAFRAME_HEADER_H;
                 let flexible_w = rect.width().max(0.0);
-                let [name_w, value_w] = dataframe_column_widths(ui, tile_id, flexible_w);
+                let pair_widths =
+                    compute_dataframe_column_widths(&mut pane.properties.dataframe, flexible_w);
+                saved_table_left = table_left;
+                saved_pair_widths = pair_widths.clone();
 
                 let saved_hover_bg = ui.visuals().widgets.hovered.bg_fill;
                 let saved_item_spacing = ui.spacing().item_spacing;
@@ -503,43 +541,58 @@ impl<'a> MyTilesDelegate<'a> {
                 );
 
                 let body_height = (rect.height() - DATAFRAME_HEADER_H).max(DATAFRAME_ROW_H);
-                TableBuilder::new(ui)
-                    .id_salt(("dataframe_table_v3", tile_id))
+                let mut builder = TableBuilder::new(ui)
+                    .id_salt(("dataframe_table_v4", tile_id, num_cols))
                     .striped(false)
-                    .sense(egui::Sense::click_and_drag())
+                    .sense(egui::Sense::click())
                     .auto_shrink([false, false])
                     .min_scrolled_height(body_height)
                     .max_scroll_height(body_height)
-                    .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-                    .column(Column::exact(name_w).clip(true).resizable(false))
-                    .column(Column::exact(value_w).clip(true).resizable(false))
+                    .cell_layout(egui::Layout::left_to_right(egui::Align::Center));
+                for &[name_w, value_w] in &pair_widths {
+                    builder = builder
+                        .column(Column::exact(name_w).clip(true).resizable(false))
+                        .column(Column::exact(value_w).clip(true).resizable(false));
+                }
+
+                builder
                     .header(DATAFRAME_HEADER_H, |mut header| {
-                        header.col(|ui| {
-                            ui.add_space(8.0);
-                            ui.strong("Variable");
-                        });
-                        header.col(|ui| {
-                            ui.spacing_mut().item_spacing.x = saved_item_spacing.x;
-                            ui.add_space(8.0);
-                            ui.strong("Value");
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    ui.add_space(6.0);
-                                    ui.add_enabled_ui(self.refresh.enabled, |ui| {
-                                        ui.toggle_value(&mut self.refresh.continuous, "1 Hz")
-                                            .on_hover_text("Refresh all Dataframes every second");
-                                        if ui
-                                            .button("\u{f021}")
-                                            .on_hover_text("Refresh all Dataframes now")
-                                            .clicked()
-                                        {
-                                            self.refresh.requested = true;
-                                        }
-                                    });
-                                },
-                            );
-                        });
+                        for c in 0..num_cols {
+                            header.col(|ui| {
+                                ui.add_space(8.0);
+                                ui.strong("Variable");
+                            });
+                            header.col(|ui| {
+                                ui.spacing_mut().item_spacing.x = saved_item_spacing.x;
+                                ui.add_space(8.0);
+                                ui.strong("Value");
+                                if c + 1 == num_cols {
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            ui.add_space(6.0);
+                                            ui.add_enabled_ui(self.refresh.enabled, |ui| {
+                                                let btn_label = format!("{interval_text}s");
+                                                ui.toggle_value(
+                                                    &mut self.refresh.continuous,
+                                                    btn_label,
+                                                )
+                                                .on_hover_text(format!(
+                                                    "Auto-refresh every {interval_text} s"
+                                                ));
+                                                if ui
+                                                    .button("\u{f021}")
+                                                    .on_hover_text("Refresh all Dataframes now")
+                                                    .clicked()
+                                                {
+                                                    self.refresh.requested = true;
+                                                }
+                                            });
+                                        },
+                                    );
+                                }
+                            });
+                        }
                     })
                     .body(|mut body| {
                         let body_ctx = body.ui_mut().ctx().clone();
@@ -563,9 +616,11 @@ impl<'a> MyTilesDelegate<'a> {
                                 let mut name_btn_resp = None;
                                 let name_cell_resp = row
                                     .col(|ui| {
+                                        let name_opt = series_at_cell
+                                            .map(|i| pane.series[i].var_name.as_str());
                                         name_btn_resp = Some(table_name_cell(
                                             ui,
-                                            Some(name.as_str()),
+                                            name_opt,
                                             DATAFRAME_ROW_H,
                                             is_picker_open,
                                             can_edit_refs,
@@ -576,10 +631,10 @@ impl<'a> MyTilesDelegate<'a> {
                                     .1;
                                 let name_resp = name_btn_resp.unwrap_or(name_cell_resp);
                                 if name_resp.clicked() {
-                                    toggle_picker = Some((row_idx, name_resp.rect));
+                                    toggle_picker = Some((col_idx, row_idx, name_resp.rect));
                                 }
                                 if is_picker_open {
-                                    active_picker_anchor = Some(name_resp.rect);
+                                    active_picker = Some((col_idx, name_resp.rect));
                                 }
 
                                 let value_text = series_at_cell.map(|_| {
@@ -596,35 +651,15 @@ impl<'a> MyTilesDelegate<'a> {
                                             })
                                             .unwrap_or_else(|| "—".into())
                                     } else {
-                                        resp.rect.bottom()
-                                    };
-                                    resp.ctx.layer_painter(resp.layer_id).hline(
-                                        resp.rect.x_range(),
-                                        y,
-                                        egui::Stroke::new(2.0_f32, theme::DROP_TARGET_STROKE),
-                                    );
-                                    if resp.dnd_release_payload::<VarDragPayload>().is_some() {
-                                        let target_row =
-                                            if insert_above { row_idx } else { row_idx + 1 };
-                                        reorder = Some((old, target_row));
+                                        "-".into()
                                     }
-                                }
-                                let mut remove_menu = |ui: &mut egui::Ui| {
-                                    if ui.button("Remove").clicked() {
-                                        remove = Some(index);
-                                        ui.close();
-                                    }
-                                };
-                                name_resp.context_menu(&mut remove_menu);
-                                value_resp.context_menu(&mut remove_menu);
-                            } else {
-                                // Empty row (in between or trailing): clickable to insert starting at `row_idx`.
-                                let mut name_btn_resp = None;
-                                let name_cell_resp = row
+                                });
+                                let mut value_btn_resp = None;
+                                let value_cell_resp = row
                                     .col(|ui| {
-                                        name_btn_resp = Some(table_name_cell(
+                                        value_btn_resp = Some(paint_value_cell(
                                             ui,
-                                            None,
+                                            value_text.as_deref(),
                                             DATAFRAME_ROW_H,
                                             can_edit_refs && series_at_cell.is_some(),
                                             value_color,
@@ -751,49 +786,27 @@ impl<'a> MyTilesDelegate<'a> {
                                         }
                                     }
                                 }
-                                row.col(|ui| {
-                                    let _ = ui.allocate_exact_size(
-                                        egui::vec2(ui.available_width().max(0.0), DATAFRAME_ROW_H),
-                                        egui::Sense::hover(),
-                                    );
-                                });
-                                let resp = row.response();
-                                if let Some(bg_idx) = bg_idx {
-                                    body_painter.set(
-                                        bg_idx,
-                                        egui::Shape::rect_filled(
-                                            egui::Rect::from_x_y_ranges(
-                                                table_x_range,
-                                                resp.rect.y_range(),
-                                            ),
-                                            0.0,
-                                            theme::BG_PANEL,
-                                        ),
-                                    );
-                                }
-                                theme::paint_table_row_bottom(
-                                    &body_painter,
-                                    table_x_range,
-                                    resp.rect.bottom(),
-                                );
-                                if let Some(drag) = resp.dnd_hover_payload::<VarDragPayload>()
-                                    && let DragSource::DataframeRow {
-                                        tile_id: from,
-                                        index: old,
-                                    } = drag.source
-                                    && from == tile_id
-                                {
-                                    resp.ctx.layer_painter(resp.layer_id).rect_stroke(
-                                        resp.rect,
-                                        0.0,
-                                        egui::Stroke::new(2.0_f32, theme::DROP_TARGET_STROKE),
-                                        egui::StrokeKind::Inside,
-                                    );
-                                    if resp.dnd_release_payload::<VarDragPayload>().is_some() {
-                                        reorder = Some((old, row_idx));
-                                    }
-                                }
                             }
+
+                            let resp = row.response();
+                            if let Some(bg_idx) = bg_idx {
+                                body_painter.set(
+                                    bg_idx,
+                                    egui::Shape::rect_filled(
+                                        egui::Rect::from_x_y_ranges(
+                                            table_x_range,
+                                            resp.rect.y_range(),
+                                        ),
+                                        0.0,
+                                        theme::BG_PANEL,
+                                    ),
+                                );
+                            }
+                            theme::paint_table_row_bottom(
+                                &body_painter,
+                                table_x_range,
+                                resp.rect.bottom(),
+                            );
                         });
                     });
 
@@ -803,18 +816,18 @@ impl<'a> MyTilesDelegate<'a> {
                 let divider_bottom =
                     (header_bottom + DATAFRAME_ROW_H * total_rows as f32).min(rect.bottom());
                 theme::paint_table_header_bottom(ui, table_x_range, header_bottom);
-                show_dataframe_resize_handle(
+                show_dataframe_resize_handles(
                     ui,
                     tile_id,
+                    &mut pane.properties.dataframe,
+                    &pair_widths,
                     table_left,
                     table_top,
                     header_bottom,
                     divider_bottom,
                     flexible_w,
-                    name_w,
-                    value_w,
                 );
-                if rows.is_empty() {
+                if cells.is_empty() {
                     let empty_rows_bottom =
                         header_bottom + DATAFRAME_ROW_H * TRAILING_EMPTY_ROWS as f32;
                     if rect.bottom() - empty_rows_bottom > 24.0 {
@@ -835,35 +848,44 @@ impl<'a> MyTilesDelegate<'a> {
             });
 
         let mut focus_picker_filter = false;
-        if let Some((row_idx, rect)) = toggle_picker {
-            if toggle_var_picker(ui.ctx(), picker_owner.clone(), row_idx) {
-                active_picker_anchor = Some(rect);
+        if let Some((col_idx, row_idx, rect)) = toggle_picker {
+            let owner = VarPickerOwner::Dataframe(tile_id, col_idx);
+            if toggle_var_picker(ui.ctx(), owner, row_idx) {
+                active_picker = Some((col_idx, rect));
                 focus_picker_filter = true;
             } else {
-                active_picker_anchor = None;
+                active_picker = None;
             }
         }
 
         let mut picked = None;
-        if let Some(anchor) = active_picker_anchor {
-            picked = show_var_picker_popup(
-                ui,
-                &picker_owner,
-                self.inspector,
-                anchor,
-                focus_picker_filter,
-            );
+        if let Some((col_idx, anchor)) = active_picker {
+            let owner = VarPickerOwner::Dataframe(tile_id, col_idx);
+            if let Some((row_idx, picked_names)) =
+                show_var_picker_popup(ui, &owner, self.inspector, anchor, focus_picker_filter)
+            {
+                picked = Some((col_idx, row_idx, picked_names));
+            }
         }
 
-        if let Some((row_idx, picked_names)) = picked {
-            if apply_dataframe_pick(pane, row_idx, &picked_names) {
+        if let Some((col_idx, row_idx, picked_names)) = picked {
+            if apply_dataframe_pick(pane, col_idx, row_idx, &picked_names) {
                 *self.selection = Selection::Pane(tile_id);
             }
         } else if let Some(i) = remove {
             pane.series.remove(i);
             *self.selection = Selection::Pane(tile_id);
-        } else if let Some((series_idx, target_row)) = reorder
-            && move_dataframe_series_to_row(pane, series_idx, target_row)
+        } else if let Some((series_idx, target_col)) = move_to_col {
+            let target_row = pane
+                .series
+                .get(series_idx)
+                .and_then(|s| s.table_row)
+                .unwrap_or(0);
+            if move_dataframe_series(pane, series_idx, target_col, target_row) {
+                *self.selection = Selection::Pane(tile_id);
+            }
+        } else if let Some((series_idx, target_col, target_row)) = reorder
+            && move_dataframe_series(pane, series_idx, target_col, target_row)
         {
             *self.selection = Selection::Pane(tile_id);
         } else if let Some((dropped, target_col, target_row)) = cell_drop {
@@ -881,6 +903,10 @@ impl<'a> MyTilesDelegate<'a> {
             && dnd::can_drop_on_wave_body(&active_drag.source, tile_id)
         {
             self.drop_hover_tile = Some(tile_id);
+            self.drop_hover_is_internal_move = matches!(
+                active_drag.source,
+                DragSource::DataframeRow { tile_id: from, .. } if from == tile_id
+            );
         }
 
         if can_edit_refs && let Some(dropped) = payload {
@@ -990,6 +1016,7 @@ mod tests {
                     refresh: &mut refresh,
                     selection: &mut Selection::None,
                     drop_hover_tile: None,
+                    drop_hover_is_internal_move: false,
                     highlight_var: None,
                     hovered_plot_var: None,
                     pending_cross_pane_move: None,
@@ -1052,7 +1079,7 @@ mod tests {
         let mut pane = ViewPane::new("Live", PaneKind::Dataframe);
 
         // Pick single variable on row 2 (leaving rows 0..2 blank)
-        assert!(apply_dataframe_pick(&mut pane, 2, &["speed".into()]));
+        assert!(apply_dataframe_pick(&mut pane, 0, 2, &["speed".into()]));
         assert_eq!(
             pane.series
                 .iter()
@@ -1064,6 +1091,7 @@ mod tests {
         // Pick 3-field struct on row 5 (leaving rows 3..5 blank in the middle)
         assert!(apply_dataframe_pick(
             &mut pane,
+            0,
             5,
             &["uvw.u".into(), "uvw.v".into(), "uvw.w".into()]
         ));
@@ -1083,6 +1111,7 @@ mod tests {
         // Pick 2-field struct on existing row 2 -> replaces row 2 with rows 2 and 3 (gap at row 4 stays intact)
         assert!(apply_dataframe_pick(
             &mut pane,
+            0,
             2,
             &["dq.d".into(), "dq.q".into()]
         ));
@@ -1103,6 +1132,7 @@ mod tests {
         // Pick 3-field struct on row 3 -> collides with row 5, so rows 5.. shift down minimally to 6..
         assert!(apply_dataframe_pick(
             &mut pane,
+            0,
             3,
             &["abc.a".into(), "abc.b".into(), "abc.c".into()]
         ));
@@ -1172,34 +1202,21 @@ mod tests {
     }
 
     #[test]
-    fn dataframe_column_weights_default_to_one_to_half_and_persist() {
+    fn dataframe_column_weights_equal_by_default_and_persist() {
         let mut pane = ViewPane::new("Live", PaneKind::Dataframe);
-        assert_eq!(pane.properties.dataframe.width_ratio, [1.0, 0.5]);
-        assert_eq!(pane.properties.dataframe.column_weights, vec![1.0, 0.5]);
-        assert!(pane.properties.dataframe.auto_arrange_keep_structs);
-        assert!(pane.properties.dataframe.auto_arrange_struct_gaps);
-
         pane.set_dataframe_column_count(2);
         assert_eq!(
             pane.properties.dataframe.column_weights,
-            vec![1.0, 0.5, 1.0, 0.5]
+            vec![1.0, 1.0, 1.0, 1.0]
         );
 
         pane.properties.dataframe.column_weights = vec![1.5, 0.5, 1.2, 0.8];
         pane.properties.dataframe.refresh_interval_secs = 0.5;
-        pane.properties.dataframe.float_decimals = Some(10);
-        pane.properties.dataframe.auto_arrange_keep_structs = false;
-        pane.properties.dataframe.auto_arrange_struct_gaps = false;
+        pane.properties.dataframe.float_decimals = Some(3);
 
         let json = serde_json::to_string(&pane).expect("serialize pane");
         let restored: ViewPane = serde_json::from_str(&json).expect("deserialize pane");
         assert_eq!(restored.properties.dataframe, pane.properties.dataframe);
-
-        // Legacy saved DataframeProperties without the auto-arrange fields default to checked.
-        let legacy: DataframeProperties =
-            serde_json::from_str("{}").expect("deserialize legacy props");
-        assert!(legacy.auto_arrange_keep_structs);
-        assert!(legacy.auto_arrange_struct_gaps);
 
         let mut props = restored.properties.dataframe.clone();
         let widths = compute_dataframe_column_widths(&mut props, 800.0);
@@ -1567,18 +1584,16 @@ mod tests {
             vec![(Some(1), Some(0), "beta"), (Some(1), Some(1), "alpha")]
         );
 
-        // Drag the intra-pair divider (divider 0 at x ~= 267 for default 1:0.5 ratio)
-        // right by 60px and verify persistence.
+        // Drag the intra-pair divider (divider 0 at x ~= 200) right by 60px and verify persistence.
         let orig_w0 = pane.properties.dataframe.column_weights[0];
         let orig_w1 = pane.properties.dataframe.column_weights[1];
-        let divider0_x = 800.0 * (orig_w0 / (orig_w0 + orig_w1) * 0.5);
         for events in [
             vec![
-                Event::PointerMoved(pos2(divider0_x, 50.)),
-                button(pos2(divider0_x, 50.), true),
+                Event::PointerMoved(pos2(200., 50.)),
+                button(pos2(200., 50.), true),
             ],
-            vec![Event::PointerMoved(pos2(divider0_x + 60., 50.))],
-            vec![button(pos2(divider0_x + 60., 50.), false)],
+            vec![Event::PointerMoved(pos2(260., 50.))],
+            vec![button(pos2(260., 50.), false)],
         ] {
             frame(events, &mut pane);
         }

@@ -62,6 +62,20 @@ impl ScopeApp {
             .map(|(pos, size)| egui::Rect::from_min_size(pos.into(), size.into()));
         self.ui.apply_script_window_rect = self.ui.script_window_rect.is_some();
         self.sequencer.data_dir = workspace.script.data_dir.clone();
+
+        self.ui.pending_clear_dataframe = None;
+        self.reset_text_import();
+        self.migrate_pinned_variables();
+    }
+
+    /// Workspaces saved before the Dataframe table kept a separate list of
+    /// pinned variables. Give them a Dataframe pane of their own, once.
+    fn migrate_pinned_variables(&mut self) {
+        let names: Vec<String> = std::mem::take(&mut self.workspace.pinned)
+            .into_iter()
+            .map(|pinned| pinned.var_name)
+            .collect();
+        self.add_dataframe_with(&names);
     }
 
     pub(in crate::app) fn restore_workspace_watch_once(&mut self) {

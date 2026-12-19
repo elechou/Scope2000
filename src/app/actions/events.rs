@@ -230,6 +230,7 @@ impl ScopeApp {
                     indexes,
                     values,
                 } => {
+                    self.watch_read_answered(&indexes);
                     self.inspector.update_values(&indexes, values);
                     self.seq_on_values(&indexes);
                     self.log.push(

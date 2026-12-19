@@ -28,14 +28,14 @@ const VAR_PICKER_MAX_HEIGHT: f32 = 260.0;
 const VAR_PICKER_GAP: f32 = 2.0;
 
 /// Empty placeholder rows always rendered below the last populated row.
-pub(crate) const TRAILING_EMPTY_ROWS: usize = 3;
+pub(crate) const TRAILING_EMPTY_ROWS: usize = 2;
 /// Minimum number of rows displayed by default in Variable Controller.
 const VAR_CTRL_DEFAULT_ROWS: usize = 20;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum VarPickerOwner {
     VariableController,
-    Dataframe(egui_tiles::TileId),
+    Dataframe(egui_tiles::TileId, usize),
 }
 
 #[derive(Clone, Debug)]

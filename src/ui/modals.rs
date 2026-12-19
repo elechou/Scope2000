@@ -6,6 +6,8 @@ use crate::app::state::{
 };
 use crate::source::{command_result_text, fault_code_text, fault_source};
 use crate::theme;
+use crate::wave::pane::{PaneKind, ViewPane};
+use crate::wave::selection::Selection;
 
 /// Cancel a close request while the board is Running and surface the stop warning.
 pub fn handle_close_guard(ui: &egui::Ui, hardware: &HardwareState, ui_state: &mut UiState) {
@@ -231,5 +233,174 @@ fn show_update_status(ui: &mut egui::Ui, status: &UpdateCheckStatus) {
             }
             ui.hyperlink_to("Download from GitHub Releases", &update.url);
         }
+    }
+}
+
+/// Two-step confirmation modal for clearing all variables from a Dataframe pane.
+pub fn show_clear_dataframe_modal(
+    ui: &egui::Ui,
+    ui_state: &mut UiState,
+    tree: &mut egui_tiles::Tree<ViewPane>,
+    selection: &mut Selection,
+) {
+    let Some(tile_id) = ui_state.pending_clear_dataframe else {
+        return;
+    };
+    let info = tree.tiles.get(tile_id).and_then(|tile| {
+        if let egui_tiles::Tile::Pane(p) = tile
+            && p.kind == PaneKind::Dataframe
+            && !p.series.is_empty()
+        {
+            Some((p.name.clone(), p.series.len()))
+        } else {
+            None
+        }
+    });
+    let Some((pane_name, count)) = info else {
+        ui_state.pending_clear_dataframe = None;
+        return;
+    };
+
+    let mut action: Option<bool> = None;
+    let modal = egui::Modal::new(egui::Id::unique("clear_dataframe_modal")).show(ui.ctx(), |ui| {
+        ui.set_width(300.0);
+        ui.vertical_centered(|ui| {
+            ui.add_space(8.0);
+            theme::modal_title(ui, "Clear Dataframe");
+            ui.add_space(4.0);
+            let noun = if count == 1 { "variable" } else { "variables" };
+            ui.label(format!("Clear all {count} {noun} from \"{pane_name}\"?"));
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                let spacing = ui.spacing().item_spacing.x;
+                let btn_total = 60.0 * 2.0 + spacing;
+                ui.add_space(((ui.available_width() - btn_total) / 2.0).max(0.0));
+                if theme::modal_button(ui, "Clear", theme::RED) {
+                    action = Some(true);
+                }
+                if theme::modal_button(ui, "Cancel", theme::WIDGET_BG) {
+                    action = Some(false);
+                }
+            });
+            ui.add_space(4.0);
+        });
+    });
+
+    if modal.should_close() && action.is_none() {
+        action = Some(false);
+    }
+
+    match action {
+        Some(true) => {
+            if let Some(egui_tiles::Tile::Pane(p)) = tree.tiles.get_mut(tile_id) {
+                p.series.clear();
+            }
+            crate::variable::panel::clear_var_picker(ui.ctx());
+            if matches!(selection, Selection::Series(tid, _) if *tid == tile_id) {
+                *selection = Selection::Pane(tile_id);
+            }
+            ui_state.pending_clear_dataframe = None;
+        }
+        Some(false) => {
+            ui_state.pending_clear_dataframe = None;
+        }
+        None => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wave::pane;
+    use egui::{Event, pos2, vec2};
+
+    #[test]
+    fn clear_dataframe_modal_requires_confirmation() {
+        let ctx = egui::Context::default();
+        theme::setup_fonts_and_icons(&ctx);
+        theme::apply_theme(&ctx);
+
+        let mut tiles = egui_tiles::Tiles::default();
+        let mut df = ViewPane::new("Dataframe 1", PaneKind::Dataframe);
+        df.add_series("speed".into(), pane::default_color(0));
+        df.add_series("torque".into(), pane::default_color(1));
+        let tile_id = tiles.insert_pane(df);
+        let root = tiles.insert_tab_tile(vec![tile_id]);
+        let mut tree = egui_tiles::Tree::new(egui::Id::unique("test_tree"), root, tiles);
+        let mut selection = Selection::Pane(tile_id);
+        let mut ui_state = UiState {
+            pending_clear_dataframe: Some(tile_id),
+            ..UiState::default()
+        };
+
+        let run_frame = |events,
+                         ui_state: &mut UiState,
+                         tree: &mut egui_tiles::Tree<ViewPane>,
+                         selection: &mut Selection| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(pos2(0., 0.), vec2(600., 400.))),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                show_clear_dataframe_modal(ui, ui_state, tree, selection);
+            });
+            out.textures_delta.clear();
+            out
+        };
+
+        let click = |pos| {
+            vec![
+                Event::PointerMoved(pos),
+                Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Default::default(),
+                },
+                Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: Default::default(),
+                },
+            ]
+        };
+
+        // Render modal and find Cancel / Clear buttons
+        run_frame(vec![], &mut ui_state, &mut tree, &mut selection);
+        let out = run_frame(vec![], &mut ui_state, &mut tree, &mut selection);
+        let find_btn = |out: &egui::FullOutput, label: &str| {
+            out.shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text() == label => {
+                        Some(t.visual_bounding_rect().center())
+                    }
+                    _ => None,
+                })
+                .expect(label)
+        };
+
+        // 1. Clicking Cancel dismisses modal and preserves all series
+        let cancel_pos = find_btn(&out, "Cancel");
+        run_frame(click(cancel_pos), &mut ui_state, &mut tree, &mut selection);
+        assert_eq!(ui_state.pending_clear_dataframe, None);
+        let Some(egui_tiles::Tile::Pane(p)) = tree.tiles.get(tile_id) else {
+            panic!("pane missing");
+        };
+        assert_eq!(p.series.len(), 2);
+
+        // 2. Re-open modal and click Clear -> clears all series
+        ui_state.pending_clear_dataframe = Some(tile_id);
+        run_frame(vec![], &mut ui_state, &mut tree, &mut selection);
+        let out = run_frame(vec![], &mut ui_state, &mut tree, &mut selection);
+        let clear_pos = find_btn(&out, "Clear");
+        run_frame(click(clear_pos), &mut ui_state, &mut tree, &mut selection);
+        assert_eq!(ui_state.pending_clear_dataframe, None);
+        let Some(egui_tiles::Tile::Pane(p)) = tree.tiles.get(tile_id) else {
+            panic!("pane missing");
+        };
+        assert!(p.series.is_empty());
     }
 }

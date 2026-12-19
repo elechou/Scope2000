@@ -13,4 +13,5 @@ pub struct ViewportPanelState<'a> {
     pub hovered_plot_var: &'a mut Option<(egui_tiles::TileId, egui_plot::ItemId)>,
     pub drop_hover_panel: &'a mut bool,
     pub drop_action: &'a mut Option<dnd::DropAction>,
+    pub pending_clear_dataframe: &'a mut Option<egui_tiles::TileId>,
 }

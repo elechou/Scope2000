@@ -35,7 +35,7 @@ pub fn show_viewport(
     // Blueprint hover (same frame) takes priority over plot hover (prev frame)
     let highlight_var = vp.hovered_blueprint_var.or(*vp.hovered_plot_var);
     let time_axis_sync_group = time_axis_sync_group_id(vp, plot_data);
-    let (drop_hover_tile, pending_move, drop_feedback) = {
+    let (drop_hover_tile, drop_hover_is_internal_move, pending_move, drop_feedback) = {
         let mut delegate = MyTilesDelegate {
             data: plot_data,
             inspector,
@@ -44,6 +44,7 @@ pub fn show_viewport(
             scope_channel_limit,
             scope_channel_names,
             drop_hover_tile: None,
+            drop_hover_is_internal_move: false,
             highlight_var,
             hovered_plot_var: None,
             pending_cross_pane_move: None,
@@ -55,6 +56,7 @@ pub fn show_viewport(
         *vp.hovered_plot_var = delegate.hovered_plot_var;
         (
             delegate.drop_hover_tile,
+            delegate.drop_hover_is_internal_move,
             delegate.pending_cross_pane_move,
             delegate.drop_feedback,
         )

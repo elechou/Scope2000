@@ -9,7 +9,7 @@ use eframe::egui;
 use crate::console::{LogBuffer, LogLevel};
 use crate::source::v2k::{V2kSource, transport};
 use crate::source::{
-    CAP_SYSTEM_CMD, DataSource, ScopeMode, SourceHandle, SystemCommand, SystemState,
+    CAP_CAL, CAP_SYSTEM_CMD, DataSource, ScopeMode, SourceHandle, SystemCommand, SystemState,
     fault_status_text,
 };
 use crate::theme;
@@ -20,13 +20,13 @@ use crate::wave::data::PlotData;
 use crate::wave::viewer_panel::ViewportPanelState;
 use crate::wave::{PLOT_MAX_POINTS, WaveState, pane::PaneKind};
 
+use self::actions::source_commands::WatchReads;
 use self::state::{
     AppConfig, CalibrationState, HardwareState, ProjectCandidate, ProjectContext, SequencerState,
     UiState, UpdateCheckState, UpdateCheckStatus, ViewportState, WorkspaceAutosaveState,
     WorkspaceState, WorkspaceStore,
 };
 
-const WATCH_READ_PERIOD: Duration = Duration::from_secs(1);
 const DC_VOLTAGE_READ_PERIOD: Duration = Duration::from_secs(1);
 /// How often the bound CCS project is re-scanned for a fresh build so a
 /// recompile is noticed live, without blocking the UI on a directory walk.
@@ -64,9 +64,8 @@ pub struct ScopeApp {
     pending_delete_project: Option<String>,
     update_check: UpdateCheckState,
     update_check_rx: Option<mpsc::Receiver<UpdateCheckStatus>>,
-    next_watch_read: Instant,
+    watch_reads: WatchReads,
     next_dc_voltage_read: Instant,
-    watch_read_pending: bool,
     next_metadata_refresh: Instant,
     workspace_watch_restored: bool,
     descriptor_catalog_ready: bool,
@@ -148,9 +147,8 @@ impl ScopeApp {
             pending_delete_project: None,
             update_check: UpdateCheckState::default(),
             update_check_rx: None,
-            next_watch_read: Instant::now(),
+            watch_reads: WatchReads::default(),
             next_dc_voltage_read: Instant::now(),
-            watch_read_pending: false,
             next_metadata_refresh: Instant::now(),
             workspace_watch_restored: false,
             descriptor_catalog_ready: false,
@@ -190,11 +188,6 @@ impl ScopeApp {
             .info
             .as_ref()
             .is_some_and(|info| info.has(capability))
-    }
-
-    fn request_watch_read(&mut self) {
-        self.watch_read_pending = true;
-        self.next_watch_read = Instant::now();
     }
 
     fn system_panel(&mut self, ui: &mut egui::Ui) {
@@ -357,6 +350,13 @@ impl ScopeApp {
         }
 
         let can_edit_variable_refs = self.project_policy().edit_variable_refs;
+        let mut refresh = crate::wave::tiles::DataframeRefresh {
+            enabled: self.hardware.connected
+                && self.descriptor_catalog_ready
+                && self.has_capability(CAP_CAL),
+            continuous: self.ui.varmap_continuous_refresh,
+            requested: false,
+        };
         let mut vp = ViewportPanelState {
             tree: &mut self.viewport.tree,
             blueprint_order: &mut self.viewport.blueprint_order,
@@ -366,16 +366,25 @@ impl ScopeApp {
             hovered_plot_var: &mut self.viewport.hovered_plot_var,
             drop_hover_panel: &mut self.viewport.drop_hover_panel,
             drop_action: &mut self.viewport.drop_action,
+            pending_clear_dataframe: &mut self.ui.pending_clear_dataframe,
+            text_import_request: &mut self.ui.text_import_request,
         };
         if let Some(feedback) = crate::wave::viewer_panel::show_viewport(
             ui,
             &mut vp,
             &self.plot_data,
             &self.inspector,
+            &mut refresh,
             crate::wave::scope_channel_limit(self.hardware.info.as_ref()),
             can_edit_variable_refs,
         ) {
             self.log.push(LogLevel::Warn, feedback.message());
+        }
+
+        let resumed = refresh.continuous && !self.ui.varmap_continuous_refresh;
+        self.ui.varmap_continuous_refresh = refresh.continuous;
+        if self.sync_dataframe_pins() || refresh.requested || resumed {
+            self.request_watch_read();
         }
     }
 
@@ -536,14 +545,17 @@ impl eframe::App for ScopeApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.poll_events();
         self.service_sequencer(ui.ctx());
-        self.poll_watch_reads();
+        let next_watch_read = self.poll_watch_reads();
         self.poll_dc_voltage_reads();
         self.poll_current_sensor_calibration_reads();
         if self.hardware.connected {
             // Hardware events wake egui immediately. This low-frequency wake
             // only services the fastest host-side polling timer while idle;
             // the running-header animation schedules its own 16 ms repaint.
-            ui.ctx().request_repaint_after(Duration::from_millis(250));
+            ui.ctx()
+                .request_repaint_after(next_watch_read.map_or(CONNECTED_WAKE_PERIOD, |wait| {
+                    wait.min(CONNECTED_WAKE_PERIOD)
+                }));
         }
 
         if std::mem::take(&mut self.ui.apply_panel_sizes) {
@@ -866,6 +878,8 @@ impl ScopeApp {
                     hovered_plot_var: &mut self.viewport.hovered_plot_var,
                     drop_hover_panel: &mut self.viewport.drop_hover_panel,
                     drop_action: &mut self.viewport.drop_action,
+                    pending_clear_dataframe: &mut self.ui.pending_clear_dataframe,
+                    text_import_request: &mut self.ui.text_import_request,
                 };
                 crate::wave::viewer_panel::show_selection_panel(
                     ui,

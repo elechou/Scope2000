@@ -1,6 +1,8 @@
 pub mod panel;
 
 use std::cmp::Ordering;
+use std::collections::HashMap;
+use std::time::Instant;
 
 use crate::source::{CAL_READ_MAX, ParamWrite, ValueRead, VarDescriptor};
 
@@ -61,6 +63,9 @@ pub struct InspectorState {
     pub entries: Vec<DescriptorEntry>,
     pub system_entries: Vec<DescriptorEntry>,
     pub descriptors: Vec<VarDescriptor>,
+    /// Name lookup into `descriptors`, rebuilt with every catalog.
+    descriptor_indices: HashMap<String, usize>,
+    /// Union of the variables in all Dataframe panes.
     pub pinned: Vec<usize>,
     /// Variable Controller entries, sorted by row.
     pub watch_vars: Vec<WatchEntry>,
@@ -79,6 +84,13 @@ impl InspectorState {
         self.system_entries =
             build_descriptor_tree_filtered(&descriptors, |descriptor| !descriptor.is_user());
         self.values = vec![None; descriptors.len()];
+        self.value_flashes.clear();
+        self.descriptor_indices.clear();
+        for (index, descriptor) in descriptors.iter().enumerate() {
+            self.descriptor_indices
+                .entry(descriptor.name.clone())
+                .or_insert(index);
+        }
         self.descriptors = descriptors;
 
         self.pinned = pinned_names
@@ -109,9 +121,7 @@ impl InspectorState {
     }
 
     pub fn index_by_name(&self, name: &str) -> Option<usize> {
-        self.descriptors
-            .iter()
-            .position(|descriptor| descriptor.name == name)
+        self.descriptor_indices.get(name).copied()
     }
 
     pub fn descriptor_by_name(&self, name: &str) -> Option<&VarDescriptor> {
@@ -165,23 +175,8 @@ impl InspectorState {
         }
     }
 
-    pub fn watched_indexes(&self) -> Vec<usize> {
-        let mut indexes = self.pinned.clone();
-        for watch in &self.watch_vars {
-            if !indexes.contains(&watch.descriptor_index) {
-                indexes.push(watch.descriptor_index);
-            }
-        }
-        indexes.sort_unstable();
-        indexes
-    }
-
-    pub fn read_batches(&self) -> Vec<Vec<ValueRead>> {
-        let indexes = self.watched_indexes();
-        if indexes.is_empty() {
-            return Vec::new();
-        }
-
+    /// Split a read of `indexes` into requests the CAL service accepts.
+    pub fn read_batches(&self, indexes: &[usize]) -> Vec<Vec<ValueRead>> {
         indexes
             .chunks(CAL_READ_MAX)
             .map(|chunk| {
@@ -246,7 +241,7 @@ fn compare_descriptor_entries(left: &DescriptorEntry, right: &DescriptorEntry) -
         .then_with(|| natural_descriptor_cmp(left.full_name(), right.full_name()))
 }
 
-fn natural_descriptor_cmp(left: &str, right: &str) -> Ordering {
+pub(crate) fn natural_descriptor_cmp(left: &str, right: &str) -> Ordering {
     let left = left.as_bytes();
     let right = right.as_bytes();
     let mut left_offset = 0;
@@ -459,6 +454,40 @@ fn insert_parts(entries: &mut Vec<DescriptorEntry>, parts: &[PathPart<'_>], inde
     }
 }
 
+/// Descriptors for tests that need a catalog but no device.
+#[cfg(test)]
+pub(crate) mod test_support {
+    use crate::source::{VarDescriptor, VarRef, VarType};
+
+    fn descriptor(name: String, ty: VarType, kind: u16) -> VarDescriptor {
+        VarDescriptor {
+            name,
+            var: VarRef { addr: 0x1000, ty },
+            kind,
+            prescaler: 1,
+        }
+    }
+
+    /// A user parameter: writable and observable.
+    pub fn param_of(name: impl Into<String>, ty: VarType) -> VarDescriptor {
+        descriptor(name.into(), ty, 0x0007)
+    }
+
+    pub fn param(name: impl Into<String>) -> VarDescriptor {
+        param_of(name, VarType::F32)
+    }
+
+    /// A user variable the device does not accept writes for.
+    pub fn read_only(name: impl Into<String>) -> VarDescriptor {
+        descriptor(name.into(), VarType::F32, 0x0006)
+    }
+
+    /// A platform variable (USER bit clear).
+    pub fn system(name: impl Into<String>) -> VarDescriptor {
+        descriptor(name.into(), VarType::F32, 0x0002)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -616,7 +645,7 @@ mod tests {
     }
 
     #[test]
-    fn read_batches_include_watched_indexes() {
+    fn read_batches_resolve_descriptor_indexes() {
         let mut state = InspectorState::default();
         state.set_descriptors(vec![
             descriptor("a"),
@@ -624,8 +653,7 @@ mod tests {
             descriptor("c"),
             descriptor("d"),
         ]);
-        state.pinned = vec![0, 1, 3];
-        let batches = state.read_batches();
+        let batches = state.read_batches(&[0, 1, 3]);
         assert_eq!(batches.len(), 1);
         let indexes: Vec<_> = batches[0]
             .iter()
@@ -635,7 +663,17 @@ mod tests {
     }
 
     #[test]
-    fn set_descriptors_drops_missing_workspace_vars() {
+    fn read_batches_respect_the_native_request_limit() {
+        let mut state = InspectorState::default();
+        state.set_descriptors((0..70).map(|i| descriptor(&format!("v{i}"))).collect());
+        let indexes: Vec<usize> = (0..70).collect();
+        let sizes: Vec<_> = state.read_batches(&indexes).iter().map(Vec::len).collect();
+        assert_eq!(sizes, vec![32, 32, 6]);
+        assert!(state.read_batches(&[]).is_empty());
+    }
+
+    #[test]
+    fn set_descriptors_keeps_missing_controller_rows_as_dangling() {
         let mut state = InspectorState::default();
         state.set_descriptors(vec![descriptor("a"), descriptor("b")]);
         state.pinned = vec![0, 1];

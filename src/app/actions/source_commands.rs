@@ -1,4 +1,5 @@
-use std::time::Instant;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::time::{Duration, Instant};
 
 use crate::app::ScopeApp;
 use crate::app::state::{
@@ -8,14 +9,68 @@ use crate::app::state::{
 };
 use crate::console::LogLevel;
 use crate::source::{
-    CAL_READ_MAX, CAP_CAL, CAP_CAPTURE_FORCE, CAP_CT_ZERO_CAL, CAP_NATIVE_BLOCK, CAP_PRE_TRIGGER,
-    CAP_SCOPE_CAPTURE, CAP_SCOPE_STREAM, CAP_SYSTEM_CMD, CalibrationCommand, CatalogCommand,
-    DAQ_FLAG_TRIGGER_DISABLED, NO_CAPTURE_ACK, ParamWrite, ScopeConfig, ScopeMode, SourceCommand,
-    SystemCommand, TriggerEdge, ValueRead, VarDescriptor,
+    CAL_READ_MAX, CAL_WRITE_MAX, CAP_CAL, CAP_CAPTURE_FORCE, CAP_CT_ZERO_CAL, CAP_NATIVE_BLOCK,
+    CAP_PRE_TRIGGER, CAP_SCOPE_CAPTURE, CAP_SCOPE_STREAM, CAP_SYSTEM_CMD, CalibrationCommand,
+    CatalogCommand, DAQ_FLAG_TRIGGER_DISABLED, NO_CAPTURE_ACK, ParamWrite, ScopeConfig, ScopeMode,
+    SourceCommand, SystemCommand, TriggerEdge, ValueRead, VarDescriptor,
 };
+use crate::wave::pane::PaneKind;
 use crate::wave::{max_record_points_for_binding, scope_channel_limit};
 
-const CAL_WRITE_MAX: usize = 32;
+/// Refresh interval of everything that is not a Dataframe row.
+const DEFAULT_READ_INTERVAL_MS: u64 = 1000;
+/// A periodic read unanswered for this long no longer holds back the next one.
+const WATCH_READ_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Group the periodically refreshed variables by polling interval, each only
+/// in the fastest group that needs it. Dataframe rows follow their pane's
+/// interval while `continuous` is on; `always` (Variable Controller rows and
+/// CSV filename variables) refresh every second regardless.
+fn periodic_read_groups(
+    dataframes: &[(u64, Vec<usize>)],
+    always: &[usize],
+    continuous: bool,
+) -> BTreeMap<u64, Vec<usize>> {
+    let mut fastest: HashMap<usize, u64> = HashMap::new();
+    let mut need = |index: usize, interval_ms: u64| {
+        fastest
+            .entry(index)
+            .and_modify(|current| *current = (*current).min(interval_ms))
+            .or_insert(interval_ms);
+    };
+    if continuous {
+        for (interval_ms, indexes) in dataframes {
+            for &index in indexes {
+                need(index, *interval_ms);
+            }
+        }
+    }
+    for &index in always {
+        need(index, DEFAULT_READ_INTERVAL_MS);
+    }
+
+    let mut groups: BTreeMap<u64, Vec<usize>> = BTreeMap::new();
+    for (index, interval_ms) in fastest {
+        groups.entry(interval_ms).or_default().push(index);
+    }
+    for indexes in groups.values_mut() {
+        indexes.sort_unstable();
+    }
+    groups
+}
+
+/// When the watched values are read next.
+#[derive(Default)]
+pub(in crate::app) struct WatchReads {
+    /// An explicit refresh of everything watched is wanted.
+    requested: bool,
+    /// Next read per polling interval.
+    due: BTreeMap<u64, Instant>,
+    /// Requests the device has not answered yet. The transport serves one
+    /// command at a time, so a link slower than the shortest interval skips
+    /// refreshes instead of queueing them up.
+    in_flight: Vec<(Vec<usize>, Instant)>,
+}
 
 impl ScopeApp {
     pub(in crate::app) fn send(&self, command: SourceCommand) {
@@ -120,20 +175,111 @@ impl ScopeApp {
         }
     }
 
-    pub(in crate::app) fn poll_watch_reads(&mut self) {
+    /// Refresh everything watched on the next poll.
+    pub(in crate::app) fn request_watch_read(&mut self) {
+        self.watch_reads.requested = true;
+    }
+
+    /// Every variable shown outside a Dataframe: Variable Controller rows and
+    /// the ones the CSV filename template names.
+    fn always_watched_indexes(&self) -> Vec<usize> {
+        self.inspector
+            .watch_vars
+            .iter()
+            .filter_map(|watch| watch.descriptor_index)
+            .chain(self.csv_template_var_indexes())
+            .collect()
+    }
+
+    fn dataframe_read_groups(&self) -> Vec<(u64, Vec<usize>)> {
+        self.viewport
+            .tree
+            .tiles
+            .iter()
+            .filter_map(|(_, tile)| match tile {
+                egui_tiles::Tile::Pane(pane) if pane.kind == PaneKind::Dataframe => Some((
+                    pane.properties.dataframe.refresh_interval_ms(),
+                    pane.series
+                        .iter()
+                        .filter_map(|series| self.inspector.index_by_name(&series.var_name))
+                        .collect(),
+                )),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Send the value reads that are due. Returns how long until the next
+    /// periodic one, so an idle UI wakes up for it.
+    pub(in crate::app) fn poll_watch_reads(&mut self) -> Option<Duration> {
         if !self.hardware.connected || !self.has_capability(CAP_CAL) {
-            return;
-        }
-        if !self.watch_read_pending && !self.ui.varmap_continuous_refresh {
-            return;
+            self.watch_reads.in_flight.clear();
+            return None;
         }
         let now = Instant::now();
-        if now >= self.next_watch_read {
-            for reads in self.inspector.read_batches() {
-                self.send_catalog(CatalogCommand::ReadValues(reads));
+        self.watch_reads
+            .in_flight
+            .retain(|(_, sent)| now.duration_since(*sent) < WATCH_READ_TIMEOUT);
+
+        let always = self.always_watched_indexes();
+        let groups = periodic_read_groups(
+            &self.dataframe_read_groups(),
+            &always,
+            self.ui.varmap_continuous_refresh,
+        );
+        let requested = std::mem::take(&mut self.watch_reads.requested);
+        let can_poll = requested || self.watch_reads.in_flight.is_empty();
+
+        let mut indexes: BTreeSet<usize> = BTreeSet::new();
+        if requested {
+            indexes.extend(always);
+            indexes.extend(&self.inspector.pinned);
+        }
+        let due = &mut self.watch_reads.due;
+        due.retain(|interval_ms, _| groups.contains_key(interval_ms));
+        for (&interval_ms, group) in &groups {
+            let interval = Duration::from_millis(interval_ms);
+            let next = due.entry(interval_ms).or_insert(now + interval);
+            if requested || can_poll && now >= *next {
+                indexes.extend(group);
+                *next = now + interval;
             }
-            self.watch_read_pending = false;
-            self.next_watch_read = now + super::super::WATCH_READ_PERIOD;
+        }
+        let next_due = due.values().min().copied();
+
+        let indexes: Vec<usize> = indexes.into_iter().collect();
+        for reads in self.inspector.read_batches(&indexes) {
+            let batch = reads.iter().map(|read| read.descriptor_index).collect();
+            self.watch_reads.in_flight.push((batch, now));
+            self.send_catalog(CatalogCommand::ReadValues(reads));
+        }
+        next_due.map(|due| due.saturating_duration_since(now))
+    }
+
+    /// A `Values` response arrived; the read it answers is no longer pending.
+    pub(in crate::app) fn watch_read_answered(&mut self, indexes: &[usize]) {
+        if let Some(position) = self
+            .watch_reads
+            .in_flight
+            .iter()
+            .position(|(batch, _)| batch == indexes)
+        {
+            self.watch_reads.in_flight.remove(position);
+        }
+    }
+
+    /// Why parameters cannot be written right now, if anything.
+    pub(in crate::app) fn parameter_write_block(&self) -> Option<&'static str> {
+        if !self.hardware.connected {
+            Some("Not connected")
+        } else if !self.descriptor_catalog_ready {
+            Some("The descriptor catalog is not loaded")
+        } else if !self.has_capability(CAP_CAL) {
+            Some("CAL capability is not available")
+        } else if !self.project_policy().calibration_write {
+            Some("Writes are blocked by the project safety state")
+        } else {
+            None
         }
     }
 
@@ -925,6 +1071,152 @@ mod tests {
 
         harness.app.poll_dc_voltage_reads();
         assert!(drain_catalog_commands(&harness.commands).is_empty());
+    }
+
+    #[test]
+    fn controller_and_template_variables_refresh_with_dataframes_paused() {
+        let groups = periodic_read_groups(&[(500, vec![10, 11]), (2500, vec![20])], &[2], false);
+        assert_eq!(groups, BTreeMap::from([(1000, vec![2])]));
+    }
+
+    #[test]
+    fn each_variable_is_read_only_at_its_fastest_interval() {
+        // 10 stays with its 500 ms pane; 20 moves up from 2500 ms because the
+        // Variable Controller wants it every second.
+        let groups = periodic_read_groups(
+            &[(500, vec![10, 11]), (2500, vec![20, 30])],
+            &[2, 10, 20],
+            true,
+        );
+        assert_eq!(
+            groups,
+            BTreeMap::from([(500, vec![10, 11]), (1000, vec![2, 20]), (2500, vec![30])])
+        );
+    }
+
+    fn read_indexes(commands: &[CatalogCommand]) -> Vec<Vec<usize>> {
+        commands
+            .iter()
+            .map(|command| match command {
+                CatalogCommand::ReadValues(reads) => {
+                    reads.iter().map(|read| read.descriptor_index).collect()
+                }
+                other => panic!("unexpected command: {other:?}"),
+            })
+            .collect()
+    }
+
+    fn watch(name: &str, row: usize, descriptor_index: usize) -> crate::variable::WatchEntry {
+        crate::variable::WatchEntry {
+            var_name: name.to_owned(),
+            descriptor_index: Some(descriptor_index),
+            row,
+            write_buf: String::new(),
+            write_history: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn requested_read_covers_everything_watched_once() {
+        let mut harness = test_harness(None);
+        let app = &mut harness.app;
+        app.inspector.set_descriptors(vec![
+            descriptor("a"),
+            descriptor("b"),
+            descriptor("c"),
+            descriptor("d"),
+        ]);
+        app.ui.varmap_continuous_refresh = false;
+        app.inspector.watch_vars.push(watch("d", 0, 3));
+        app.csv.filename_template = "run_${a:.1f}".to_owned();
+        app.add_dataframe_with(&["b".to_owned(), "d".to_owned()]);
+        assert!(app.sync_dataframe_pins());
+        assert!(!app.sync_dataframe_pins());
+
+        app.request_watch_read();
+        app.poll_watch_reads();
+        let commands = drain_catalog_commands(&harness.commands);
+        assert_eq!(read_indexes(&commands), vec![vec![0, 1, 3]]);
+
+        // Nothing is due again until an interval has passed.
+        harness.app.poll_watch_reads();
+        assert!(drain_catalog_commands(&harness.commands).is_empty());
+    }
+
+    #[test]
+    fn periodic_reads_wait_for_the_previous_answer() {
+        let mut harness = test_harness(None);
+        harness.app.inspector.watch_vars.push(watch("signal", 0, 0));
+        let expire = |app: &mut ScopeApp| {
+            for due in app.watch_reads.due.values_mut() {
+                *due = Instant::now() - Duration::from_millis(1);
+            }
+        };
+
+        harness.app.poll_watch_reads();
+        assert!(drain_catalog_commands(&harness.commands).is_empty());
+        expire(&mut harness.app);
+        harness.app.poll_watch_reads();
+        assert_eq!(drain_catalog_commands(&harness.commands).len(), 1);
+
+        // Due again, but the device has not answered: skip, do not queue.
+        expire(&mut harness.app);
+        harness.app.poll_watch_reads();
+        assert!(drain_catalog_commands(&harness.commands).is_empty());
+
+        harness
+            .events
+            .send(SourceEvent::Values {
+                read_sequence: 1,
+                indexes: vec![0],
+                values: vec![1.5_f32.to_bits()],
+            })
+            .unwrap();
+        harness.app.poll_events();
+        harness.app.poll_watch_reads();
+        assert_eq!(drain_catalog_commands(&harness.commands).len(), 1);
+        assert_eq!(harness.app.inspector.measured(0), Some(1.5));
+    }
+
+    #[test]
+    fn old_pinned_variables_move_into_a_dataframe_once() {
+        let mut harness = test_harness(None);
+        let app = &mut harness.app;
+        app.workspace.pinned = ["signal", "gone"]
+            .map(|name| crate::app::state::WatchRef {
+                var_name: name.to_owned(),
+                ..Default::default()
+            })
+            .to_vec();
+        let dataframe_rows = |app: &ScopeApp| -> Vec<Vec<String>> {
+            app.viewport
+                .tree
+                .tiles
+                .iter()
+                .filter_map(|(_, tile)| match tile {
+                    egui_tiles::Tile::Pane(pane) if pane.kind == PaneKind::Dataframe => {
+                        Some(pane.series.iter().map(|s| s.var_name.clone()).collect())
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+
+        app.restore_workspace_layout();
+        // A variable the catalog lacks is kept too: it shows as dangling.
+        assert_eq!(dataframe_rows(app), vec![vec!["signal", "gone"]]);
+        app.sync_dataframe_pins();
+        assert_eq!(app.inspector.pinned, vec![0]);
+
+        let saved = app.snapshot_workspace();
+        assert!(saved.pinned.is_empty());
+        app.workspace = saved;
+        app.restore_workspace_layout();
+        assert_eq!(dataframe_rows(app).len(), 1);
+
+        // Resetting the layout keeps the table's variables.
+        app.reset_layout();
+        assert_eq!(dataframe_rows(app), vec![vec!["signal", "gone"]]);
     }
 
     #[test]
