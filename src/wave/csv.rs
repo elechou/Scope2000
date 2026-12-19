@@ -31,7 +31,7 @@ impl TemplateValue {
 /// never been read reports that instead of "unknown variable".
 pub(crate) fn evaluate_template(
     template: &str,
-    var_lookup: &dyn Fn(&str) -> Result<f64, String>,
+    var_lookup: &dyn Fn(&str) -> Result<TemplateValue, String>,
 ) -> Result<String, String> {
     let now = chrono::Local::now();
     let chars: Vec<char> = template.chars().collect();
@@ -80,7 +80,7 @@ fn token_end(chars: &[char], start: usize) -> Option<usize> {
 fn resolve_token(
     token: &str,
     now: &chrono::DateTime<chrono::Local>,
-    var_lookup: &dyn Fn(&str) -> Result<f64, String>,
+    var_lookup: &dyn Fn(&str) -> Result<TemplateValue, String>,
 ) -> Result<String, String> {
     match token {
         "Date" => Ok(now.format("%Y%m%d").to_string()),
@@ -91,10 +91,12 @@ fn resolve_token(
             if let Some((name, fmt)) = token.split_once(':') {
                 let val = var_lookup(name)?;
                 let precision = parse_precision(fmt)?;
-                Ok(format!("{val:.prec$}", prec = precision))
+                Ok(format!("{:.prec$}", val.as_f64(), prec = precision))
             } else {
-                let val = var_lookup(token)?;
-                Ok(format!("{val:.6}"))
+                match var_lookup(token)? {
+                    TemplateValue::Int(n) => Ok(n.to_string()),
+                    TemplateValue::Float(val) => Ok(format!("{val:.6}")),
+                }
             }
         }
     }
@@ -256,10 +258,13 @@ impl Default for CsvState {
 mod template_tests {
     use super::*;
 
-    fn lookup(name: &str) -> Result<f64, String> {
+    fn lookup(name: &str) -> Result<TemplateValue, String> {
         match name {
-            "injFreqHz" => Ok(27.0),
-            "injAmp" => Ok(1.25),
+            "injFreqHz" => Ok(TemplateValue::Float(27.0)),
+            "injAmp" => Ok(TemplateValue::Float(1.25)),
+            "mode" => Ok(TemplateValue::Int(3)),
+            "offset" => Ok(TemplateValue::Int(-12)),
+            "zeroInt" => Ok(TemplateValue::Int(0)),
             "coldVar" => Err("'coldVar' has no measured value yet".into()),
             _ => Err(format!("Unknown variable: {name}")),
         }
@@ -269,6 +274,16 @@ mod template_tests {
     fn tokens_expand_variables_and_precision() {
         let out = evaluate_template("htm_${injFreqHz:.0f}Hz_amp${injAmp:.2f}", &lookup).unwrap();
         assert_eq!(out, "htm_27Hz_amp1.25");
+    }
+
+    #[test]
+    fn integer_var_token_expands_without_decimal_point() {
+        let out = evaluate_template("m${mode}_o${offset}_z${zeroInt}_f${injAmp}", &lookup).unwrap();
+        assert_eq!(out, "m3_o-12_z0_f1.250000");
+
+        // Explicit format spec still applies when requested.
+        let explicit = evaluate_template("m${mode:.2f}", &lookup).unwrap();
+        assert_eq!(explicit, "m3.00");
     }
 
     #[test]

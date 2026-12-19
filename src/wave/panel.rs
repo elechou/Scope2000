@@ -677,6 +677,7 @@ pub fn show_csv_export(
     csv: &mut CsvState,
     has_data: bool,
     filename_preview: Option<&str>,
+    drop_action: &mut Option<DropAction>,
 ) -> Option<CsvAction> {
     let mut action = None;
 
@@ -712,9 +713,19 @@ pub fn show_csv_export(
                 action = Some(CsvAction::SaveWithDialog);
             }
 
-            // Settings gear button
-            let resp =
-                theme::action_button_response_w(ui, GLYPH_SETTINGS, theme::WIDGET_BG, true, gear_w);
+            // Settings gear button (toggles popup open/closed)
+            let resp = theme::action_button_response_w(
+                ui,
+                GLYPH_SETTINGS,
+                if csv.show_settings {
+                    theme::SELECT_BG
+                } else {
+                    theme::WIDGET_BG
+                },
+                true,
+                gear_w,
+            )
+            .on_hover_text("CSV export settings");
             if resp.clicked() {
                 csv.show_settings = !csv.show_settings;
             }
@@ -730,12 +741,28 @@ pub fn show_csv_export(
     }
 
     // ---- Settings popup + Overwrite modal ----
-    show_csv_settings_popup(ui, csv, gear_rect);
+    show_csv_settings_popup(ui, csv, gear_rect, drop_action);
 
     action
 }
 
-fn show_csv_settings_popup(ui: &egui::Ui, csv: &mut CsvState, anchor: egui::Rect) {
+fn append_template_vars(template: &mut String, names: &[String]) {
+    for name in names {
+        if !template.is_empty() && !template.ends_with(['\n', '\r']) {
+            template.push('\n');
+        }
+        template.push_str("${");
+        template.push_str(name);
+        template.push('}');
+    }
+}
+
+fn show_csv_settings_popup(
+    ui: &egui::Ui,
+    csv: &mut CsvState,
+    anchor: egui::Rect,
+    drop_action: &mut Option<DropAction>,
+) {
     if !csv.show_settings {
         return;
     }
@@ -743,7 +770,7 @@ fn show_csv_settings_popup(ui: &egui::Ui, csv: &mut CsvState, anchor: egui::Rect
     let popup_id = egui::Id::unique("csv_settings_popup");
     let pos = settings_popup_pos(ui, anchor, CSV_SETTINGS_POPUP_WIDTH);
 
-    let resp = egui::Area::new(popup_id)
+    egui::Area::new(popup_id)
         .order(egui::Order::Foreground)
         .fixed_pos(pos)
         .pivot(egui::Align2::LEFT_TOP)
@@ -800,13 +827,37 @@ fn show_csv_settings_popup(ui: &egui::Ui, csv: &mut CsvState, anchor: egui::Rect
                     // Filename template (wraps and allows Enter; newlines decode to `_`)
                     ui.horizontal_top(|ui| {
                         ui.label("File");
-                        ui.add_enabled(
+                        let file_resp = ui.add_enabled(
                             editable,
                             egui::TextEdit::multiline(&mut csv.filename_template)
                                 .desired_rows(1)
                                 .desired_width(ui.available_width())
                                 .hint_text("wave_${DateTime}"),
                         );
+                        if editable
+                            && file_resp
+                                .dnd_hover_payload::<VarDragPayload>()
+                                .is_some_and(|payload| !payload.names.is_empty())
+                        {
+                            *drop_action = Some(DropAction::Add);
+                            let corner_radius = ui.visuals().widgets.inactive.corner_radius;
+                            let painter = ui.painter();
+                            painter.rect_filled(
+                                file_resp.rect,
+                                corner_radius,
+                                theme::DROP_TARGET_STROKE.gamma_multiply(0.25),
+                            );
+                            painter.rect_stroke(
+                                file_resp.rect,
+                                corner_radius,
+                                egui::Stroke::new(2.0_f32, theme::DROP_TARGET_STROKE),
+                                egui::StrokeKind::Inside,
+                            );
+                            if let Some(payload) = file_resp.dnd_release_payload::<VarDragPayload>()
+                            {
+                                append_template_vars(&mut csv.filename_template, &payload.names);
+                            }
+                        }
                     });
 
                     ui.add_space(2.0);
@@ -818,11 +869,6 @@ fn show_csv_settings_popup(ui: &egui::Ui, csv: &mut CsvState, anchor: egui::Rect
                     );
                 });
         });
-
-    // Close when clicking outside the popup (but not on the gear button itself)
-    if settings_popup_clicked_outside(ui, resp.response.rect, anchor) {
-        csv.show_settings = false;
-    }
 }
 
 #[cfg(test)]
@@ -843,7 +889,7 @@ mod tests {
                 ..Default::default()
             };
             let mut out = ctx.run_ui(input, |ui| {
-                show_csv_settings_popup(ui, csv, anchor);
+                show_csv_settings_popup(ui, csv, anchor, &mut None);
             });
             out.textures_delta.clear();
             let popup_id = egui::Id::unique("csv_settings_popup");
@@ -940,7 +986,7 @@ mod tests {
                 ..Default::default()
             };
             let mut out = ctx.run_ui(input, |ui| {
-                show_csv_settings_popup(ui, csv, anchor);
+                show_csv_settings_popup(ui, csv, anchor, &mut None);
             });
             out.textures_delta.clear();
             out
@@ -1251,14 +1297,13 @@ mod tests {
                     .show(ui, |ui| {
                         show_csv_export(ui, csv, true, None, drop_action);
                     });
-                egui::Window::new("Variable List")
+                egui::Window::new("Full Variable List")
                     .fixed_pos(egui::pos2(850.0, 80.0))
                     .default_size([260.0, 300.0])
                     .show(ui.ctx(), |ui| {
                         crate::variable::panel::show_all_variables(
                             ui,
                             &inspector,
-                            &[],
                             &mut String::new(),
                             crate::variable::panel::VariableListPermissions {
                                 edit_refs: true,
@@ -1282,7 +1327,7 @@ mod tests {
                 }
                 _ => None,
             })
-            .expect("variable row in Variable List");
+            .expect("variable row in Full Variable List");
         let target = out
             .shapes
             .iter()
@@ -1301,7 +1346,7 @@ mod tests {
             modifiers: egui::Modifiers::NONE,
         };
 
-        // Press on variable in Variable List -> popup must NOT close!
+        // Press on variable in Full Variable List -> popup must NOT close!
         let _ = frame(
             vec![egui::Event::PointerMoved(source), btn(source, true)],
             &mut csv,
