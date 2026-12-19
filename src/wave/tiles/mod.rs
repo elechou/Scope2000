@@ -1,6 +1,8 @@
 mod dataframe;
 mod time_series;
 
+pub(crate) use dataframe::append_dataframe_vars;
+
 use std::collections::HashSet;
 
 use eframe::egui;
@@ -24,10 +26,18 @@ fn is_pane_selected(selection: &Selection, tile_id: TileId) -> bool {
     }
 }
 
+/// All Dataframe panes share the existing inspector refresh controls.
+pub struct DataframeRefresh {
+    pub enabled: bool,
+    pub continuous: bool,
+    pub requested: bool,
+}
+
 /// The egui_tiles behavior delegate — renders each pane based on its kind.
 pub struct MyTilesDelegate<'a> {
     pub data: &'a PlotData,
     pub inspector: &'a InspectorState,
+    pub refresh: &'a mut DataframeRefresh,
     pub selection: &'a mut Selection,
     pub scope_channel_limit: usize,
     pub scope_channel_names: HashSet<String>,

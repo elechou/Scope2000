@@ -35,7 +35,7 @@ pub(crate) use self::{
     },
     sequencer_state::SequencerState,
     status_snapshot_state::DcVoltageSnapshot,
-    ui_state::{SettingsPage, UiState, VARMAP_SPLIT_DEFAULT},
+    ui_state::{SettingsPage, UiState},
     update_state::{ReleaseUpdate, UpdateCheckState, UpdateCheckStatus},
     viewport_state::ViewportState,
     voltage_protect_state::{VOLTAGE_PROTECT_LIMIT_MAX, VoltageProtectConfig},

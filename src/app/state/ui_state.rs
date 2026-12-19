@@ -1,6 +1,8 @@
 use super::voltage_protect_state::VoltageProtectConfig;
 
 pub(crate) struct UiState {
+    /// The Variable List window and its filter text.
+    pub show_all_variables: bool,
     pub source_filter: String,
     pub stop_warning_action: Option<&'static str>,
     pub show_project_switch_warning: bool,
@@ -26,15 +28,13 @@ pub(crate) struct UiState {
     /// One-shot: force `script_window_rect` onto the window on its next show
     /// (set when a project's workspace is restored).
     pub apply_script_window_rect: bool,
-    pub varmap_split: f32,
+    /// Keep refreshing Dataframe rows at their configured intervals.
     pub varmap_continuous_refresh: bool,
     pub data_panel_width: Option<f32>,
     pub selection_panel_width: Option<f32>,
     pub console_height: Option<f32>,
     pub apply_panel_sizes: bool,
 }
-
-pub(crate) const VARMAP_SPLIT_DEFAULT: f32 = 0.25;
 
 /// Pages of the Settings window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,6 +71,7 @@ impl UiState {
 impl Default for UiState {
     fn default() -> Self {
         Self {
+            show_all_variables: false,
             source_filter: String::new(),
             stop_warning_action: None,
             show_project_switch_warning: false,
@@ -87,7 +88,6 @@ impl Default for UiState {
             show_script_window: false,
             script_window_rect: None,
             apply_script_window_rect: false,
-            varmap_split: VARMAP_SPLIT_DEFAULT,
             varmap_continuous_refresh: true,
             data_panel_width: None,
             selection_panel_width: None,

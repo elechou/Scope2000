@@ -185,7 +185,6 @@ fn is_false(value: &bool) -> bool {
 pub(crate) struct LayoutState {
     pub tree_json: Option<String>,
     pub blueprint_order: Vec<u64>,
-    pub varmap_split: Option<f32>,
     pub varmap_continuous_refresh: bool,
     pub show_system_panel: bool,
     pub show_console_panel: bool,
@@ -204,7 +203,6 @@ impl Default for LayoutState {
         Self {
             tree_json: None,
             blueprint_order: Vec::new(),
-            varmap_split: Some(VARMAP_SPLIT_DEFAULT),
             varmap_continuous_refresh: true,
             show_system_panel: true,
             show_console_panel: false,

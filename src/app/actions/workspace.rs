@@ -7,8 +7,8 @@ use eframe::egui;
 
 use crate::app::ScopeApp;
 use crate::app::state::{
-    CsvExportConfig, UNTITLED_PROJECT, UnresolvedRefs, VARMAP_SPLIT_DEFAULT,
-    WORKSPACE_AUTOSAVE_DEBOUNCE, WatchRef, WorkspaceState, WorkspaceStore,
+    CsvExportConfig, UNTITLED_PROJECT, UnresolvedRefs, WORKSPACE_AUTOSAVE_DEBOUNCE, WatchRef,
+    WorkspaceState, WorkspaceStore,
 };
 use crate::console::LogLevel;
 use crate::theme;
@@ -45,10 +45,6 @@ impl ScopeApp {
             .map(|&id| egui_tiles::TileId::from_u64(id))
             .collect();
 
-        self.ui.varmap_split = workspace
-            .layout
-            .varmap_split
-            .unwrap_or(VARMAP_SPLIT_DEFAULT);
         self.ui.varmap_continuous_refresh = workspace.layout.varmap_continuous_refresh;
         self.ui.show_system_panel = workspace.layout.show_system_panel;
         self.ui.show_console_panel = workspace.layout.show_console_panel;
@@ -333,7 +329,6 @@ impl ScopeApp {
             .iter()
             .map(|id| id.0)
             .collect();
-        workspace.layout.varmap_split = Some(self.ui.varmap_split);
         workspace.layout.varmap_continuous_refresh = self.ui.varmap_continuous_refresh;
         workspace.layout.show_system_panel = self.ui.show_system_panel;
         workspace.layout.show_console_panel = self.ui.show_console_panel;

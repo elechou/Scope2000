@@ -12,12 +12,15 @@ pub struct VarDragPayload {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DragSource {
-    /// Variable dragged from the descriptor catalog in Variable Map.
+    /// Variable dragged from the descriptor catalog in the Variable List window.
     VariableMap,
-    /// Pinned variable dragged inside Variable Map.
-    VariableMapPinned,
+    /// Table rows copy to other panes, like the former pinned list.
+    DataframeRow {
+        tile_id: egui_tiles::TileId,
+        index: usize,
+    },
     /// Watched variable dragged from Variable Controller.
-    VariableController,
+    VariableController { row: usize },
     /// Series dragged from a pane in Wave Layout.
     WaveLayout {
         tile_id: egui_tiles::TileId,
@@ -42,7 +45,7 @@ pub enum DropAction {
 impl DragSource {
     pub fn surface(self) -> DragSurface {
         match self {
-            Self::VariableMap | Self::VariableMapPinned => DragSurface::VariableMap,
+            Self::VariableMap | Self::DataframeRow { .. } => DragSurface::VariableMap,
             Self::VariableController => DragSurface::VariableController,
             Self::WaveLayout { .. } => DragSurface::WaveLayout,
         }
@@ -61,8 +64,7 @@ pub fn action_for_target(source: &DragSource, target: DragSurface) -> DropAction
     }
 
     match (source, target) {
-        (DragSource::VariableMapPinned, DragSurface::VariableMap)
-        | (DragSource::VariableController, DragSurface::VariableController)
+        (DragSource::VariableController, DragSurface::VariableController)
         | (DragSource::WaveLayout { .. }, DragSurface::WaveLayout) => DropAction::Move,
         (DragSource::VariableMap, DragSurface::VariableMap) => DropAction::Add,
         _ => DropAction::Add,
@@ -73,8 +75,8 @@ pub fn can_drop_on_wave_body(source: &DragSource, target_tile: egui_tiles::TileI
     match source {
         DragSource::WaveLayout { tile_id, .. } => *tile_id != target_tile,
         DragSource::VariableMap
-        | DragSource::VariableMapPinned
-        | DragSource::VariableController => true,
+        | DragSource::DataframeRow { .. }
+        | DragSource::VariableController { .. } => true,
     }
 }
 

@@ -100,7 +100,9 @@ fn pane_add_context(
     };
     Some((
         pane.name.clone(),
-        pane.series.iter().any(|series| series.var_name == var_name),
+        // A Dataframe may list the same variable more than once.
+        pane.kind != PaneKind::Dataframe
+            && pane.series.iter().any(|series| series.var_name == var_name),
     ))
 }
 
@@ -144,7 +146,7 @@ fn scope_channel_limit_feedback(
 }
 
 /// Render the blueprint panel. Returns `Some(kind)` if the user clicked
-/// "+ Time Series" and the caller should create a new pane.
+/// a pane creation button and the caller should create a new pane.
 /// Returns (add_pane_request, drop_feedback).
 pub fn show_blueprint(
     ui: &mut egui::Ui,
@@ -166,9 +168,12 @@ pub fn show_blueprint(
 
     ui.add_space(4.0);
     ui.horizontal(|ui| {
-        let w = ui.available_width();
+        let w = (ui.available_width() - ui.spacing().item_spacing.x) / 2.0;
         if theme::icon_button(ui, theme::ICON_TIMESERIES, "+ Time Series", w).clicked() {
             actions.push(BlueprintAction::AddPane(PaneKind::TimeSeries));
+        }
+        if theme::icon_button(ui, theme::ICON_DATAFRAME, "+ Dataframe", w).clicked() {
+            actions.push(BlueprintAction::AddPane(PaneKind::Dataframe));
         }
     });
     ui.add_space(4.0);
@@ -891,4 +896,76 @@ pub fn show_blueprint(
     }
 
     (wants_add_pane, blueprint_feedback)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wave::pane::ViewPane;
+    use egui::{pos2, vec2};
+
+    #[test]
+    fn wave_layout_hides_dataframe_variables_but_shows_timeseries_variables() {
+        let ctx = egui::Context::default();
+        theme::setup_fonts_and_icons(&ctx);
+        theme::apply_theme(&ctx);
+
+        let mut tiles = egui_tiles::Tiles::default();
+        let mut ts = ViewPane::new("Time Series 1", PaneKind::TimeSeries);
+        ts.add_series("ts_only_var".to_owned(), egui::Color32::WHITE);
+        let mut df = ViewPane::new("Dataframe 1", PaneKind::Dataframe);
+        df.add_series("df_hidden_var".to_owned(), egui::Color32::WHITE);
+
+        let ts_id = tiles.insert_pane(ts);
+        let df_id = tiles.insert_pane(df);
+        let root = tiles.insert_tab_tile(vec![ts_id, df_id]);
+        let mut tree = egui_tiles::Tree::new(egui::Id::unique("bp_hide_df_vars"), root, tiles);
+        let mut blueprint_order = vec![ts_id, df_id];
+        let mut selection = Selection::None;
+        let mut hovered_tile = None;
+        let mut hovered_blueprint_var = None;
+        let mut hovered_plot_var = None;
+        let mut drop_hover_panel = false;
+        let mut drop_action = None;
+        let mut pending_clear = None;
+        let mut text_import_request = None;
+
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(pos2(0., 0.), vec2(260., 600.))),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(input, |ui| {
+            egui::Panel::left("bp_panel")
+                .exact_size(240.0)
+                .show(ui, |ui| {
+                    let mut vp = ViewportPanelState {
+                        tree: &mut tree,
+                        blueprint_order: &mut blueprint_order,
+                        selection: &mut selection,
+                        hovered_tile: &mut hovered_tile,
+                        hovered_blueprint_var: &mut hovered_blueprint_var,
+                        hovered_plot_var: &mut hovered_plot_var,
+                        drop_hover_panel: &mut drop_hover_panel,
+                        drop_action: &mut drop_action,
+                        pending_clear_dataframe: &mut pending_clear,
+                        text_import_request: &mut text_import_request,
+                    };
+                    show_blueprint(ui, &mut vp, &InspectorState::default(), 32, true);
+                });
+        });
+        out.textures_delta.clear();
+
+        let has_text = |needle: &str| {
+            out.shapes
+                .iter()
+                .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == needle))
+        };
+        assert!(has_text("Time Series 1"));
+        assert!(has_text("ts_only_var"));
+        assert!(has_text("Dataframe 1"));
+        assert!(
+            !has_text("df_hidden_var"),
+            "Dataframe variables must not appear under Dataframe in Wave Layout"
+        );
+    }
 }

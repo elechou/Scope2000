@@ -14,6 +14,7 @@ use crate::source::{
 };
 use crate::theme;
 use crate::variable::InspectorState;
+use crate::variable::panel::{ControllerPermissions, VariableListPermissions};
 use crate::wave::csv::CsvState;
 use crate::wave::data::PlotData;
 use crate::wave::viewer_panel::ViewportPanelState;
@@ -30,6 +31,14 @@ const DC_VOLTAGE_READ_PERIOD: Duration = Duration::from_secs(1);
 /// How often the bound CCS project is re-scanned for a fresh build so a
 /// recompile is noticed live, without blocking the UI on a directory walk.
 pub(in crate::app) const LOCAL_METADATA_REFRESH_PERIOD: Duration = Duration::from_secs(2);
+/// Longest nap of a connected but idle UI: the host-side polling timers are
+/// only looked at when a frame runs.
+const CONNECTED_WAKE_PERIOD: Duration = Duration::from_millis(250);
+
+const SYSTEM_PANEL_WIDTH: f32 = 300.0;
+const DATA_PANEL_DEFAULT_WIDTH: f32 = 310.0;
+const DATA_PANEL_MIN_WIDTH: f32 = 250.0;
+const SELECTION_PANEL_MIN_WIDTH: f32 = 250.0;
 
 pub struct ScopeApp {
     hardware: HardwareState,
@@ -376,24 +385,11 @@ impl ScopeApp {
 
         match payload.source {
             DragSource::VariableMap => false,
-            DragSource::VariableMapPinned => {
-                let indexes: Vec<usize> = payload
-                    .names
-                    .iter()
-                    .filter_map(|name| self.inspector.index_by_name(name))
-                    .collect();
-                let before = self.inspector.pinned.len();
-                self.inspector.pinned.retain(|idx| !indexes.contains(idx));
-                before != self.inspector.pinned.len()
+            DragSource::VariableController { row } => {
+                self.inspector.remove_watches(|watch| watch.row == row) > 0
             }
-            DragSource::VariableController => {
-                let before = self.inspector.watch_vars.len();
-                self.inspector
-                    .watch_vars
-                    .retain(|watch| !payload.names.iter().any(|name| name == &watch.var_name));
-                before != self.inspector.watch_vars.len()
-            }
-            DragSource::WaveLayout { tile_id, index } => {
+            DragSource::DataframeRow { tile_id, index }
+            | DragSource::WaveLayout { tile_id, index } => {
                 let Some(egui_tiles::Tile::Pane(pane)) = self.viewport.tree.tiles.get_mut(tile_id)
                 else {
                     return false;
@@ -436,7 +432,7 @@ impl ScopeApp {
             }
             crate::ui::menu_bar::MenuAction::SaveWorkspace => self.save_workspace_with_log(),
             crate::ui::menu_bar::MenuAction::ResetLayout => {
-                self.viewport.reset_layout();
+                self.reset_layout();
                 self.log.push(LogLevel::Info, "Layout reset".to_owned());
             }
         }
@@ -644,154 +640,219 @@ impl eframe::App for ScopeApp {
 
         self.viewport.drop_hover_panel = false;
         self.viewport.drop_action = None;
-        theme::pretick_panel_animation(ui, "system_panel", self.ui.show_system_panel);
-        let mut show_system = self.ui.show_system_panel;
+        self.show_system_side_panel(ui);
+        self.show_variable_list_window(ui.ctx());
+        self.poll_csv_save();
+        self.show_data_side_panel(ui);
+        self.sync_csv_template_vars();
+        self.show_overwrite_modal(ui);
+        self.show_selection_side_panel(ui);
+
+        egui::CentralPanel::default()
+            .frame(egui::Frame::default().fill(theme::BG_BODY))
+            .show(ui, |ui| self.render_viewport(ui));
+
+        self.record_panel_sizes(ui);
+        self.poll_workspace_autosave(ui.ctx());
+    }
+}
+
+/// Side panels, left to right.
+impl ScopeApp {
+    /// Project, system state and Variable Controller. Always visible.
+    fn show_system_side_panel(&mut self, ui: &mut egui::Ui) {
         egui::Panel::left("system_panel")
             .resizable(false)
-            .exact_size(280.0)
+            .exact_size(SYSTEM_PANEL_WIDTH)
             .show_separator_line(true)
             .frame(theme::side_panel_frame())
-            .show_collapsible(ui, &mut show_system, |ui| {
+            .show(ui, |ui| {
                 self.project_panel(ui);
                 ui.separator();
                 self.system_panel(ui);
-                ui.separator();
+                ui.add_space(4.0);
+
                 let can_edit_refs = self.project_policy().edit_variable_refs;
-                let can_refresh_values = self.hardware.connected
-                    && self.descriptor_catalog_ready
-                    && self.has_capability(crate::source::CAP_CAL);
-                let varmap_out = crate::variable::panel::show_variable_map(
-                    ui,
-                    &mut self.inspector,
-                    &mut self.ui.source_filter,
-                    &mut self.ui.varmap_split,
-                    &mut self.ui.varmap_continuous_refresh,
-                    can_edit_refs,
-                    can_refresh_values,
-                    &mut self.viewport.drop_action,
-                );
-                if let Some(payload) = varmap_out.delete_request {
-                    if self.apply_var_drag_delete(payload) {
-                        self.request_watch_read();
-                    }
-                }
-                if varmap_out.pinned_changed
-                    || varmap_out.refresh_requested
-                    || (varmap_out.continuous_refresh_changed && self.ui.varmap_continuous_refresh)
+                if can_edit_refs
+                    && let Some(payload) = crate::variable::panel::trash_drop(
+                        ui,
+                        ui.max_rect(),
+                        &mut self.viewport.drop_action,
+                    )
+                    && self.apply_var_drag_delete(payload)
                 {
                     self.request_watch_read();
                 }
-            });
-        self.ui.show_system_panel = show_system;
 
-        egui::Panel::left("data_panel")
-            .resizable(true)
-            .default_size(250.0)
-            .min_size(250.0)
-            .show_separator_line(false)
-            .frame(theme::side_panel_frame())
-            .show(ui, |ui| {
-                let project_policy = self.project_policy();
-                let record_limit = self.current_scope_record_limit();
-                if let Some(action) = crate::wave::panel::show_wave_section(
-                    ui,
-                    &mut self.wave,
-                    self.hardware.connected,
-                    self.hardware.info.as_ref().map(|info| info.tick_hz),
-                    &self.viewport.tree.tiles,
-                    &self.inspector,
-                    record_limit,
-                    crate::wave::panel::WavePermissions {
-                        can_start: project_policy.wave_start,
-                        can_edit_variable_refs: project_policy.edit_variable_refs,
-                    },
-                ) {
-                    use crate::wave::panel::WaveAction;
-                    match action {
-                        WaveAction::ArmCapture => {
-                            self.start_acquisition(ScopeMode::CaptureArmed);
-                        }
-                        WaveAction::Stop => self.stop_acquisition(),
-                        WaveAction::Restart(mode) => self.restart_acquisition(mode),
-                    }
-                }
-
-                let has_csv_data = !self.plot_data.series.is_empty();
-                let csv_preview = if self.csv.ultra_fast {
-                    let lookup = |name: &str| self.inspector.value_by_name(name);
-                    Some(
-                        crate::app::actions::csv_export::evaluate_template(
-                            &self.csv.filename_template,
-                            &lookup,
-                        )
-                        .unwrap_or_else(|error| format!("<{error}>")),
-                    )
-                } else {
-                    None
-                };
-                self.poll_csv_save();
-                if let Some(action) = crate::wave::panel::show_csv_export(
-                    ui,
-                    &mut self.csv,
-                    has_csv_data,
-                    csv_preview.as_deref(),
-                ) {
-                    use crate::wave::panel::CsvAction;
-                    match action {
-                        CsvAction::QuickSnapshot => self.quick_snapshot(ui.ctx()),
-                        CsvAction::SaveWithDialog => self.save_csv_with_dialog(ui.ctx()),
-                    }
-                }
-                self.show_overwrite_modal(ui);
-
+                let write_block = self.parameter_write_block();
                 let var_out = crate::variable::panel::show_variables(
                     ui,
                     &mut self.inspector,
+                    self.ui.show_all_variables,
+                    ControllerPermissions {
+                        edit_refs: can_edit_refs,
+                        write_block,
+                    },
                     &mut self.viewport.drop_hover_panel,
                     &mut self.viewport.drop_action,
-                    project_policy.calibration_write,
-                    project_policy.edit_variable_refs,
                 );
+                if var_out.toggle_all_variables {
+                    self.ui.show_all_variables = !self.ui.show_all_variables;
+                }
                 if !var_out.to_write.is_empty() {
                     self.write_variables(var_out.to_write);
                 }
                 if var_out.watch_changed {
                     self.request_watch_read();
                 }
-
-                let (add_pane, feedback) = {
-                    let mut vp = ViewportPanelState {
-                        tree: &mut self.viewport.tree,
-                        blueprint_order: &mut self.viewport.blueprint_order,
-                        selection: &mut self.viewport.selection,
-                        hovered_tile: &mut self.viewport.hovered_tile,
-                        hovered_blueprint_var: &mut self.viewport.hovered_blueprint_var,
-                        hovered_plot_var: &mut self.viewport.hovered_plot_var,
-                        drop_hover_panel: &mut self.viewport.drop_hover_panel,
-                        drop_action: &mut self.viewport.drop_action,
-                    };
-                    crate::wave::viewer_panel::show_blueprint(
-                        ui,
-                        &mut vp,
-                        &self.inspector,
-                        crate::wave::scope_channel_limit(self.hardware.info.as_ref()),
-                        project_policy.edit_variable_refs,
-                    )
-                };
-                if let Some(feedback) = feedback {
-                    self.log.push(LogLevel::Warn, feedback.message());
-                }
-                if let Some(kind) = add_pane {
-                    self.add_pane(kind);
-                }
             });
+    }
 
+    fn show_variable_list_window(&mut self, ctx: &egui::Context) {
+        if !self.ui.show_all_variables || self.inspector.descriptors.is_empty() {
+            return;
+        }
+        let edit_refs = self.project_policy().edit_variable_refs;
+        let dangling =
+            crate::variable::panel::collect_dangling_vars(&self.inspector, &self.viewport.tree);
+        let (_, clear_dangling) = variable_list_window(
+            ctx,
+            &mut self.ui.show_all_variables,
+            &self.inspector,
+            &dangling,
+            &mut self.ui.source_filter,
+            VariableListPermissions {
+                edit_refs,
+                // With another project's catalog loaded, every variable of
+                // this workspace would look dangling.
+                clear_dangling: edit_refs && self.workspace_watch_restored,
+            },
+        );
+        if clear_dangling {
+            crate::variable::panel::clear_dangling_vars(
+                &mut self.inspector,
+                &mut self.viewport.tree,
+                &mut self.viewport.selection,
+            );
+            crate::variable::panel::clear_var_picker(ctx);
+            ctx.request_repaint();
+        }
+    }
+
+    /// Wave controls, CSV export and Wave Layout.
+    fn show_data_side_panel(&mut self, ui: &mut egui::Ui) {
+        theme::pretick_panel_animation(ui, "data_panel", self.ui.show_wave_panel);
+        let collapse_guard = theme::SidePanelCollapseGuard::begin(
+            ui,
+            "data_panel",
+            theme::SidePanelEdge::Left,
+            self.ui.show_wave_panel,
+        );
+        let mut show_wave = self.ui.show_wave_panel;
+        egui::Panel::left("data_panel")
+            .resizable(true)
+            .default_size(DATA_PANEL_DEFAULT_WIDTH)
+            .min_size(DATA_PANEL_MIN_WIDTH)
+            .show_separator_line(false)
+            .frame(theme::side_panel_frame())
+            .show_collapsible(ui, &mut show_wave, |ui| self.data_panel(ui));
+        collapse_guard.finish(&mut show_wave, DATA_PANEL_MIN_WIDTH * 0.5);
+        self.ui.show_wave_panel = show_wave;
+    }
+
+    fn data_panel(&mut self, ui: &mut egui::Ui) {
+        let project_policy = self.project_policy();
+        let record_limit = self.current_scope_record_limit();
+        if let Some(action) = crate::wave::panel::show_wave_section(
+            ui,
+            &mut self.wave,
+            self.hardware.connected,
+            self.hardware.info.as_ref().map(|info| info.tick_hz),
+            &self.viewport.tree.tiles,
+            &self.inspector,
+            record_limit,
+            crate::wave::panel::WavePermissions {
+                can_start: project_policy.wave_start,
+                can_edit_variable_refs: project_policy.edit_variable_refs,
+            },
+        ) {
+            use crate::wave::panel::WaveAction;
+            match action {
+                WaveAction::ArmCapture => {
+                    self.start_acquisition(ScopeMode::CaptureArmed);
+                }
+                WaveAction::Stop => self.stop_acquisition(),
+                WaveAction::Restart(mode) => self.restart_acquisition(mode),
+            }
+        }
+
+        let has_csv_data = if self.csv.only_dataframes {
+            self.has_dataframe_csv_data()
+        } else {
+            !self.plot_data.series.is_empty()
+        };
+        let csv_preview = if self.csv.ultra_fast {
+            let lookup = |name: &str| self.var_lookup(name);
+            Some(
+                crate::app::actions::csv_export::evaluate_template(
+                    &self.csv.filename_template,
+                    &lookup,
+                )
+                .unwrap_or_else(|error| format!("<{error}>")),
+            )
+        } else {
+            None
+        };
+        if let Some(action) = crate::wave::panel::show_csv_export(
+            ui,
+            &mut self.csv,
+            has_csv_data,
+            csv_preview.as_deref(),
+            &mut self.viewport.drop_action,
+        ) {
+            use crate::wave::panel::CsvAction;
+            match action {
+                CsvAction::QuickSnapshot => self.quick_snapshot(ui.ctx()),
+                CsvAction::SaveWithDialog => self.save_csv_with_dialog(ui.ctx()),
+            }
+        }
+
+        let (add_pane, feedback) = {
+            let mut vp = ViewportPanelState {
+                tree: &mut self.viewport.tree,
+                blueprint_order: &mut self.viewport.blueprint_order,
+                selection: &mut self.viewport.selection,
+                hovered_tile: &mut self.viewport.hovered_tile,
+                hovered_blueprint_var: &mut self.viewport.hovered_blueprint_var,
+                hovered_plot_var: &mut self.viewport.hovered_plot_var,
+                drop_hover_panel: &mut self.viewport.drop_hover_panel,
+                drop_action: &mut self.viewport.drop_action,
+                pending_clear_dataframe: &mut self.ui.pending_clear_dataframe,
+                text_import_request: &mut self.ui.text_import_request,
+            };
+            crate::wave::viewer_panel::show_blueprint(
+                ui,
+                &mut vp,
+                &self.inspector,
+                crate::wave::scope_channel_limit(self.hardware.info.as_ref()),
+                project_policy.edit_variable_refs,
+            )
+        };
+        if let Some(feedback) = feedback {
+            self.log.push(LogLevel::Warn, feedback.message());
+        }
+        if let Some(kind) = add_pane {
+            self.add_pane(kind);
+        }
+    }
+
+    fn show_selection_side_panel(&mut self, ui: &mut egui::Ui) {
         theme::pretick_panel_animation(ui, "selection_panel", self.ui.show_selection_panel);
         let mut show_selection = self.ui.show_selection_panel;
         egui::Panel::right("selection_panel")
             .resizable(true)
-            .default_size(250.0)
-            .min_size(250.0)
+            .default_size(SELECTION_PANEL_MIN_WIDTH)
+            .min_size(SELECTION_PANEL_MIN_WIDTH)
             .show_separator_line(false)
             .frame(theme::side_panel_frame())
             .show_collapsible(ui, &mut show_selection, |ui| {
@@ -814,14 +875,38 @@ impl eframe::App for ScopeApp {
                 );
             });
         self.ui.show_selection_panel = show_selection;
-
-        egui::CentralPanel::default()
-            .frame(egui::Frame::default().fill(theme::BG_BODY))
-            .show(ui, |ui| self.render_viewport(ui));
-
-        self.record_panel_sizes(ui);
-        self.poll_workspace_autosave(ui.ctx());
     }
+}
+
+/// The floating Variable List. Returns its rect while shown, and whether
+/// "Clear Dangling Variables" was clicked.
+fn variable_list_window(
+    ctx: &egui::Context,
+    open: &mut bool,
+    inspector: &InspectorState,
+    dangling: &[String],
+    source_filter: &mut String,
+    permissions: VariableListPermissions,
+) -> (Option<egui::Rect>, bool) {
+    let default_size = egui::vec2(500.0, 440.0);
+    let screen = ctx.content_rect();
+    let mut clear_dangling = false;
+    let rect = egui::Window::new("Variable List")
+        .open(open)
+        .default_pos(screen.center() - default_size * 0.5)
+        .default_size(default_size)
+        .min_size([220.0, 140.0])
+        .show(ctx, |ui| {
+            clear_dangling = crate::variable::panel::show_all_variables(
+                ui,
+                inspector,
+                dangling,
+                source_filter,
+                permissions,
+            );
+        })
+        .map(|shown| shown.response.rect);
+    (rect, clear_dangling)
 }
 
 impl ScopeApp {

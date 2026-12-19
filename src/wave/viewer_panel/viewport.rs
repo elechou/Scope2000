@@ -19,6 +19,7 @@ pub fn show_viewport(
     vp: &mut ViewportPanelState<'_>,
     plot_data: &PlotData,
     inspector: &InspectorState,
+    refresh: &mut crate::wave::tiles::DataframeRefresh,
     scope_channel_limit: usize,
     can_edit_variable_refs: bool,
 ) -> Option<dnd::DropFeedback> {
@@ -38,6 +39,7 @@ pub fn show_viewport(
         let mut delegate = MyTilesDelegate {
             data: plot_data,
             inspector,
+            refresh,
             selection: vp.selection,
             scope_channel_limit,
             scope_channel_names,
@@ -110,7 +112,10 @@ pub fn show_viewport(
     }
 
     // Drop target blue overlay
-    if let Some(drop_id) = drop_hover_tile
+    if drop_hover_is_internal_move {
+        // The Dataframe draws its own insertion marker for a row being moved.
+        *vp.drop_action = Some(dnd::DropAction::Move);
+    } else if let Some(drop_id) = drop_hover_tile
         && let Some(rect) = vp.tree.tiles.rect(drop_id)
     {
         if let Some(payload) = egui::DragAndDrop::payload::<dnd::VarDragPayload>(ui.ctx()) {
