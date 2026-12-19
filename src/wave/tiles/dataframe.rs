@@ -1364,6 +1364,8 @@ mod tests {
         let mut pane = ViewPane::new("Live", PaneKind::Dataframe);
         assert_eq!(pane.properties.dataframe.width_ratio, [1.0, 0.5]);
         assert_eq!(pane.properties.dataframe.column_weights, vec![1.0, 0.5]);
+        assert!(pane.properties.dataframe.auto_arrange_keep_structs);
+        assert!(pane.properties.dataframe.auto_arrange_struct_gaps);
 
         pane.set_dataframe_column_count(2);
         assert_eq!(
@@ -1374,12 +1376,18 @@ mod tests {
         pane.properties.dataframe.column_weights = vec![1.5, 0.5, 1.2, 0.8];
         pane.properties.dataframe.refresh_interval_secs = 0.5;
         pane.properties.dataframe.float_decimals = Some(10);
-        pane.properties.dataframe.auto_arrange_keep_structs = true;
-        pane.properties.dataframe.auto_arrange_struct_gaps = true;
+        pane.properties.dataframe.auto_arrange_keep_structs = false;
+        pane.properties.dataframe.auto_arrange_struct_gaps = false;
 
         let json = serde_json::to_string(&pane).expect("serialize pane");
         let restored: ViewPane = serde_json::from_str(&json).expect("deserialize pane");
         assert_eq!(restored.properties.dataframe, pane.properties.dataframe);
+
+        // Legacy saved DataframeProperties without the auto-arrange fields default to checked.
+        let legacy: DataframeProperties =
+            serde_json::from_str("{}").expect("deserialize legacy props");
+        assert!(legacy.auto_arrange_keep_structs);
+        assert!(legacy.auto_arrange_struct_gaps);
 
         let mut props = restored.properties.dataframe.clone();
         let widths = compute_dataframe_column_widths(&mut props, 800.0);
@@ -1446,6 +1454,7 @@ mod tests {
         let mut pane = ViewPane::new("Live", PaneKind::Dataframe);
         pane.set_dataframe_column_count(2);
         pane.properties.dataframe.auto_arrange_keep_structs = true;
+        pane.properties.dataframe.auto_arrange_struct_gaps = false;
         for (i, name) in [
             "a", "b", "iref.u", "iref.v", "iref.w", "vref.u", "vref.v", "vref.w",
         ]

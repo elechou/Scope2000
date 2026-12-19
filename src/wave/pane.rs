@@ -168,10 +168,8 @@ pub struct DataframeProperties {
     #[serde(default)]
     pub float_scientific: bool,
     /// Keep members of the same struct together in one column during Auto Arrange.
-    #[serde(default)]
     pub auto_arrange_keep_structs: bool,
     /// Insert a blank row before and after struct groups during Auto Arrange.
-    #[serde(default)]
     pub auto_arrange_struct_gaps: bool,
 }
 
@@ -184,8 +182,8 @@ impl Default for DataframeProperties {
             refresh_interval_secs: DATAFRAME_DEFAULT_REFRESH_INTERVAL_SECS,
             float_decimals: None,
             float_scientific: false,
-            auto_arrange_keep_structs: false,
-            auto_arrange_struct_gaps: false,
+            auto_arrange_keep_structs: true,
+            auto_arrange_struct_gaps: true,
         }
     }
 }

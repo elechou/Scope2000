@@ -1317,13 +1317,11 @@ mod tests {
             _ => panic!("pane missing"),
         }
 
-        // Toggle both Auto arrange checkboxes and click Auto Arrange.
+        // Both Auto arrange checkboxes default to checked; clicking Auto Arrange applies them.
         let keep_pos = find_text_rect(&out, "Keep structs together").center();
         let gaps_pos = find_text_rect(&out, "Blank lines around structs").center();
         let arrange_pos = find_text_rect(&out, "Auto Arrange").center();
 
-        run_frame(click(keep_pos), &mut tree);
-        run_frame(click(gaps_pos), &mut tree);
         run_frame(click(arrange_pos), &mut tree);
 
         match tree.tiles.get(tile_id) {
@@ -1346,6 +1344,17 @@ mod tests {
                         (Some(1), Some(4), "z"),
                     ]
                 );
+            }
+            _ => panic!("pane missing"),
+        }
+
+        // Unchecking both Auto arrange checkboxes updates the properties.
+        run_frame(click(keep_pos), &mut tree);
+        run_frame(click(gaps_pos), &mut tree);
+        match tree.tiles.get(tile_id) {
+            Some(egui_tiles::Tile::Pane(p)) => {
+                assert!(!p.properties.dataframe.auto_arrange_keep_structs);
+                assert!(!p.properties.dataframe.auto_arrange_struct_gaps);
             }
             _ => panic!("pane missing"),
         }
