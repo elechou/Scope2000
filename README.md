@@ -51,8 +51,9 @@ Scope2000 receives those variables through the normal `ENUM` service. It does
 not load a firmware `.out` file or parse DWARF at runtime; platform and baked
 user descriptors follow the same native CAL/DAQ paths. The descriptor USER bit
 keeps platform/system diagnostics in a separate collapsible section instead of
-mixing them into the main `All Variables` tree. Struct members and array indexes
-are both rendered hierarchically, for example `trace.err[0]` and `offset[0]`.
+mixing them into the user variables of the Variable List. Struct members and
+array indexes are both rendered hierarchically, for example `trace.err[0]` and
+`offset[0]`.
 
 ## UI Architecture
 

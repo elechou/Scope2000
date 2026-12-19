@@ -1297,7 +1297,7 @@ mod tests {
                     .show(ui, |ui| {
                         show_csv_export(ui, csv, true, None, drop_action);
                     });
-                egui::Window::new("Full Variable List")
+                egui::Window::new("Variable List")
                     .fixed_pos(egui::pos2(850.0, 80.0))
                     .default_size([260.0, 300.0])
                     .show(ui.ctx(), |ui| {
@@ -1327,7 +1327,7 @@ mod tests {
                 }
                 _ => None,
             })
-            .expect("variable row in Full Variable List");
+            .expect("variable row in Variable List");
         let target = out
             .shapes
             .iter()
@@ -1346,7 +1346,7 @@ mod tests {
             modifiers: egui::Modifiers::NONE,
         };
 
-        // Press on variable in Full Variable List -> popup must NOT close!
+        // Press on variable in Variable List -> popup must NOT close!
         let _ = frame(
             vec![egui::Event::PointerMoved(source), btn(source, true)],
             &mut csv,

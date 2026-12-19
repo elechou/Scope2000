@@ -15,6 +15,7 @@ mod state_popup;
 // Nerd Font glyphs used by the Variable panels.
 const ICON_CHECK: &str = "\u{f00c}";
 const ICON_TRASH: &str = "\u{f1f8}";
+const HISTORY_BOOK_LABEL: &str = "History Book \u{f1da}";
 const VALUE_FLASH_DURATION: Duration = Duration::from_millis(800);
 const VARMAP_TRASH_HEIGHT: f32 = 34.0;
 const VARMAP_TRASH_MARGIN: f32 = 6.0;
@@ -1696,7 +1697,7 @@ pub struct VariablesPanelOutput {
     pub to_write: Vec<(usize, f64)>,
     /// Watch list changed (insert/remove/reorder): refresh the values.
     pub watch_changed: bool,
-    /// User clicked the "All Variables" button to toggle the catalog window.
+    /// User clicked the "Variable List" button to toggle the catalog window.
     pub toggle_all_variables: bool,
 }
 
@@ -2490,7 +2491,9 @@ mod tests {
         state.state_history.record(&defs, &[(0, 123.), (1, 456.)]);
         run(vec![], &mut state);
         let (out, _) = run(vec![], &mut state);
-        let toggle = find_text_center(&out, "Value History Book").unwrap();
+        let toggle = find_text_center(&out, HISTORY_BOOK_LABEL).unwrap();
+        let list = find_text_center(&out, "Variable List").unwrap();
+        assert!(list.x < toggle.x && (list.y - toggle.y).abs() < 3.0);
         run(click_events(toggle), &mut state);
         let (out, _) = run(vec![], &mut state);
         let switch = find_text_center(&out, "<-").unwrap();
@@ -2650,8 +2653,8 @@ mod tests {
         let (full, _) = run_frame(vec![], &mut inspector);
         let value_pos = find_text_center(&full, "3").expect("value button should be visible");
         assert!(find_text_center(&full, "Write All").is_none());
-        let all_vars_pos = find_text_center(&full, "Full Variable List")
-            .expect("Full Variable List button should appear in Variable Controller");
+        let all_vars_pos = find_text_center(&full, "Variable List")
+            .expect("Variable List button should appear in Variable Controller");
 
         // Click All Variables button -> signals toggle
         let (_, panel_out) = run_frame(click_events(all_vars_pos), &mut inspector);

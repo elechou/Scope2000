@@ -1106,7 +1106,7 @@ mod tests {
                             &mut None,
                         );
                     });
-                egui::Window::new("Full Variable List")
+                egui::Window::new("Variable List")
                     .fixed_pos(pos2(350., 50.))
                     .default_size([260., 300.])
                     .show(ui.ctx(), |ui| {
