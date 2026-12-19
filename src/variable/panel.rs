@@ -784,22 +784,7 @@ fn map_item_ui(
     } else {
         resp
     };
-    for watch in &inspector.watch_vars {
-        consider(&watch.var_name);
-    }
-    for (_, tile) in tree.tiles.iter() {
-        if let egui_tiles::Tile::Pane(pane) = tile
-            && pane.kind == crate::wave::pane::PaneKind::Dataframe
-        {
-            for series in &pane.series {
-                if series.visible {
-                    consider(&series.var_name);
-                }
-            }
-        }
-    }
-    dangling.sort_by(|a, b| crate::variable::natural_descriptor_cmp(a, b).then_with(|| a.cmp(b)));
-    dangling
+    resp
 }
 
 /// Remove every dangling variable (missing from the enumerated catalog) from
@@ -1472,8 +1457,7 @@ pub(crate) fn show_var_picker_popup(
     let pos = var_picker_popup_pos(ui, anchor, popup_width, prev_height);
 
     let filter_focused = ui.ctx().memory(|m| m.has_focus(filter_edit_id));
-    if cell_occupied
-        && !focus_filter
+    if !focus_filter
         && (state.filter.is_empty() || !filter_focused)
         && ui
             .ctx()
@@ -1481,7 +1465,7 @@ pub(crate) fn show_var_picker_popup(
     {
         let row_index = state.row_index;
         clear_var_picker(ui.ctx());
-        return Some(VarPickerAction::Clear { row_index });
+        return cell_occupied.then_some(VarPickerAction::Clear { row_index });
     }
 
     let mut selected: Option<Vec<String>> = None;
@@ -2886,7 +2870,7 @@ mod tests {
             vec![(2, "beta")]
         );
 
-        // Open picker on now-empty row 0 and press Delete -> stays open, other rows untouched.
+        // Open picker on now-empty row 0 and press Delete -> closes picker, other rows untouched.
         let _ = run_frame(vec![], &mut inspector);
         let _ = run_frame(click_events(alpha_pos), &mut inspector);
         assert!(is_var_picker_open(
@@ -2896,15 +2880,22 @@ mod tests {
         ));
         let (_, panel_out) = run_frame(key_press(egui::Key::Delete), &mut inspector);
         assert!(!panel_out.watch_changed);
-        assert!(is_var_picker_open(
+        assert!(!is_var_picker_open(
             &ctx,
             &VarPickerOwner::VariableController,
             0
         ));
+        assert_eq!(
+            inspector
+                .watch_vars
+                .iter()
+                .map(|w| (w.row, w.var_name.as_str()))
+                .collect::<Vec<_>>(),
+            vec![(2, "beta")]
+        );
 
         // Open picker on row 2 ("beta"), type a filter, move left and press Delete:
         // edits the filter text instead of clearing the cell.
-        let _ = run_frame(key_press(egui::Key::Escape), &mut inspector);
         let (full, _) = run_frame(vec![], &mut inspector);
         let beta_pos = find_text_center(&full, "beta").expect("beta cell");
         let _ = run_frame(click_events(beta_pos), &mut inspector);
