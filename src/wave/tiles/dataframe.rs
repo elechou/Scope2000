@@ -2152,7 +2152,7 @@ mod tests {
             vec![(Some(0), Some(2), "beta")]
         );
 
-        // Opening picker on now-empty row 0 and pressing Delete closes picker and leaves rows intact.
+        // Opening picker on now-empty row 0 and pressing Delete leaves picker open and rows intact.
         run_frame(vec![], &mut pane);
         run_frame(click(alpha_pos), &mut pane);
         assert!(is_var_picker_open(
@@ -2161,7 +2161,7 @@ mod tests {
             0
         ));
         run_frame(delete_key(), &mut pane);
-        assert!(!is_var_picker_open(
+        assert!(is_var_picker_open(
             &ctx,
             &VarPickerOwner::Dataframe(tile_id, 0),
             0

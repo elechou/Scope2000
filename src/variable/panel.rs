@@ -1406,7 +1406,7 @@ pub(crate) enum VarPickerAction {
         row_index: usize,
         names: Vec<String>,
     },
-    /// User clicked the trash button to clear the cell at `row_index`.
+    /// User clicked the trash button or pressed Delete to clear the cell at `row_index`.
     Clear { row_index: usize },
 }
 
@@ -1437,12 +1437,26 @@ pub(crate) fn show_var_picker_popup(
         format!("{owner:?}"),
         state.row_index,
     ));
+    let filter_edit_id = popup_id.with("filter");
     let height_id = popup_id.with("last_height");
     let prev_height = ui
         .ctx()
         .data(|data| data.get_temp::<f32>(height_id))
         .unwrap_or(220.0);
     let pos = var_picker_popup_pos(ui, anchor, popup_width, prev_height);
+
+    let filter_focused = ui.ctx().memory(|m| m.has_focus(filter_edit_id));
+    if cell_occupied
+        && !focus_filter
+        && (state.filter.is_empty() || !filter_focused)
+        && ui
+            .ctx()
+            .input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Delete))
+    {
+        let row_index = state.row_index;
+        clear_var_picker(ui.ctx());
+        return Some(VarPickerAction::Clear { row_index });
+    }
 
     let mut selected: Option<Vec<String>> = None;
     let mut clear_cell = false;
@@ -1466,6 +1480,7 @@ pub(crate) fn show_var_picker_popup(
                         let edit_resp = ui.add_sized(
                             egui::vec2(edit_w, theme::ACTION_BUTTON_HEIGHT),
                             egui::TextEdit::singleline(&mut state.filter)
+                                .id(filter_edit_id)
                                 .align(egui::Align2::LEFT_CENTER)
                                 .hint_text("Search Variable Name"),
                         );
@@ -2827,7 +2842,7 @@ mod tests {
             vec![(2, "beta")]
         );
 
-        // Open picker on now-empty row 0 and press Delete -> closes picker, other rows untouched.
+        // Open picker on now-empty row 0 and press Delete -> stays open, other rows untouched.
         let _ = run_frame(vec![], &mut inspector);
         let _ = run_frame(click_events(alpha_pos), &mut inspector);
         assert!(is_var_picker_open(
@@ -2837,22 +2852,15 @@ mod tests {
         ));
         let (_, panel_out) = run_frame(key_press(egui::Key::Delete), &mut inspector);
         assert!(!panel_out.watch_changed);
-        assert!(!is_var_picker_open(
+        assert!(is_var_picker_open(
             &ctx,
             &VarPickerOwner::VariableController,
             0
         ));
-        assert_eq!(
-            inspector
-                .watch_vars
-                .iter()
-                .map(|w| (w.row, w.var_name.as_str()))
-                .collect::<Vec<_>>(),
-            vec![(2, "beta")]
-        );
 
         // Open picker on row 2 ("beta"), type a filter, move left and press Delete:
         // edits the filter text instead of clearing the cell.
+        let _ = run_frame(key_press(egui::Key::Escape), &mut inspector);
         let (full, _) = run_frame(vec![], &mut inspector);
         let beta_pos = find_text_center(&full, "beta").expect("beta cell");
         let _ = run_frame(click_events(beta_pos), &mut inspector);
