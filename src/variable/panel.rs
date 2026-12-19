@@ -48,6 +48,7 @@ struct ActiveVarPicker {
     owner: VarPickerOwner,
     row_index: usize,
     filter: String,
+    last_height: Option<f32>,
 }
 
 fn active_var_picker_id() -> egui::Id {
@@ -90,6 +91,7 @@ pub(crate) fn toggle_var_picker(
                     owner,
                     row_index,
                     filter: String::new(),
+                    last_height: None,
                 },
             );
         });
@@ -659,6 +661,7 @@ fn show_value_write_popup(
                         egui::ScrollArea::vertical()
                             .id_salt(popup_id.with("history_scroll"))
                             .auto_shrink([false, true])
+                            .min_scrolled_height(VALUE_POPUP_HISTORY_MAX_HEIGHT)
                             .max_height(VALUE_POPUP_HISTORY_MAX_HEIGHT)
                             .show(ui, |ui| {
                                 ui.horizontal_wrapped(|ui| {
@@ -784,7 +787,22 @@ fn map_item_ui(
     } else {
         resp
     };
-    resp
+    for watch in &inspector.watch_vars {
+        consider(&watch.var_name);
+    }
+    for (_, tile) in tree.tiles.iter() {
+        if let egui_tiles::Tile::Pane(pane) = tile
+            && pane.kind == crate::wave::pane::PaneKind::Dataframe
+        {
+            for series in &pane.series {
+                if series.visible {
+                    consider(&series.var_name);
+                }
+            }
+        }
+    }
+    dangling.sort_by(|a, b| crate::variable::natural_descriptor_cmp(a, b).then_with(|| a.cmp(b)));
+    dangling
 }
 
 /// Remove every dangling variable (missing from the enumerated catalog) from
@@ -1443,17 +1461,14 @@ pub(crate) fn show_var_picker_popup(
         .width()
         .clamp(VAR_PICKER_MIN_WIDTH, VAR_PICKER_MAX_WIDTH)
         .min(content.width().max(120.0));
+    let max_list_height = VAR_PICKER_MAX_HEIGHT.min((content.height() - 80.0).max(64.0));
     let popup_id = egui::Id::unique((
         "var_name_picker_popup",
         format!("{owner:?}"),
         state.row_index,
     ));
     let filter_edit_id = popup_id.with("filter");
-    let height_id = popup_id.with("last_height");
-    let prev_height = ui
-        .ctx()
-        .data(|data| data.get_temp::<f32>(height_id))
-        .unwrap_or(220.0);
+    let prev_height = state.last_height.unwrap_or(220.0);
     let pos = var_picker_popup_pos(ui, anchor, popup_width, prev_height);
 
     let filter_focused = ui.ctx().memory(|m| m.has_focus(filter_edit_id));
@@ -1531,7 +1546,8 @@ pub(crate) fn show_var_picker_popup(
                         egui::ScrollArea::vertical()
                             .id_salt(popup_id.with("scroll"))
                             .auto_shrink([false, true])
-                            .max_height(VAR_PICKER_MAX_HEIGHT)
+                            .min_scrolled_height(max_list_height)
+                            .max_height(max_list_height)
                             .show(ui, |ui| {
                                 for entry in &inspector.entries {
                                     show_picker_entry(ui, entry, &filter, &mut selected);
@@ -1546,8 +1562,11 @@ pub(crate) fn show_var_picker_popup(
                 });
         });
 
-    ui.ctx()
-        .data_mut(|data| data.insert_temp(height_id, resp.response.rect.height()));
+    let actual_height = resp.response.rect.height();
+    state.last_height = Some(actual_height);
+    if (actual_height - prev_height).abs() > 1.0 {
+        ui.ctx().request_repaint();
+    }
 
     if clear_cell {
         let row_index = state.row_index;
