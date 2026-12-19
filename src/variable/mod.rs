@@ -1,6 +1,8 @@
+mod history;
 pub mod panel;
 pub mod text_match;
 
+pub use history::StateHistory;
 
 use std::cmp::Ordering;
 use std::collections::HashMap;
@@ -71,6 +73,10 @@ pub struct InspectorState {
     pub pinned: Vec<usize>,
     /// Variable Controller entries, sorted by row.
     pub watch_vars: Vec<WatchEntry>,
+    pub state_history: StateHistory,
+    pub history_panel: history::HistoryPanel,
+    /// Row whose value-write popup is currently open.
+    pub active_write_popup: Option<usize>,
     pub values: Vec<Option<f64>>,
 }
 
@@ -114,12 +120,33 @@ impl InspectorState {
     }
 
     pub fn clear(&mut self) {
-        self.entries.clear();
-        self.system_entries.clear();
-        self.descriptors.clear();
+        *self = Self::default();
+    }
+
+    /// Drop everything restored from a project workspace, keeping the catalog.
+    pub fn clear_workspace_refs(&mut self) {
         self.pinned.clear();
         self.watch_vars.clear();
-        self.values.clear();
+        self.state_history = StateHistory::default();
+        self.history_panel = history::HistoryPanel::default();
+        self.active_write_popup = None;
+    }
+
+    /// Remove Variable Controller rows, along with any state that only made
+    /// sense for them. Returns how many were removed.
+    pub fn remove_watches(&mut self, remove: impl Fn(&WatchEntry) -> bool) -> usize {
+        let before = self.watch_vars.len();
+        self.watch_vars.retain(|watch| !remove(watch));
+        let removed = before - self.watch_vars.len();
+        if removed > 0 {
+            self.watch_list_changed();
+            if let Some(active_row) = self.active_write_popup
+                && !self.watch_vars.iter().any(|watch| watch.row == active_row)
+            {
+                self.active_write_popup = None;
+            }
+        }
+        removed
     }
 
     pub fn index_by_name(&self, name: &str) -> Option<usize> {

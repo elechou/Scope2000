@@ -124,8 +124,7 @@ impl ScopeApp {
             .unwrap_or_default();
         self.wave.clear_binding();
         self.plot_data.clear();
-        self.inspector.pinned.clear();
-        self.inspector.watch_vars.clear();
+        self.inspector.clear_workspace_refs();
         self.workspace_watch_restored = false;
         self.restore_workspace_layout();
         self.restore_workspace_watch_once();
@@ -1006,8 +1005,7 @@ impl ScopeApp {
                 .unwrap_or_default();
             self.wave.clear_binding();
             self.plot_data.clear();
-            self.inspector.pinned.clear();
-            self.inspector.watch_vars.clear();
+            self.inspector.clear_workspace_refs();
             self.workspace_watch_restored = false;
             self.restore_workspace_layout();
             self.restore_workspace_watch_once();

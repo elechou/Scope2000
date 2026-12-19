@@ -170,6 +170,8 @@ pub const CAP_CT_ZERO_CAL: u32 = 1 << 7;
 pub const CAP_CAPTURE_FORCE: u32 = 1 << 8;
 pub const DAQ_FLAG_TRIGGER_DISABLED: u16 = 1 << 0;
 pub const CAL_READ_MAX: usize = 32;
+/// Most parameters one stage + commit transaction may carry.
+pub const CAL_WRITE_MAX: usize = 32;
 pub const NO_CAPTURE_ACK: u16 = 0xFFFF;
 pub const FAULT_USER_BASE: u16 = 256;
 

@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-use crate::app::state::VARMAP_SPLIT_DEFAULT;
+use crate::variable::StateHistory;
 use crate::wave::{AcquisitionSettings, WaveControlSettings};
 
 use super::hardware_state::DEFAULT_SERIAL_BAUD;
@@ -142,6 +142,10 @@ pub(crate) struct WorkspaceState {
     pub wave_control: WaveControlSettings,
     /// Variable Controller entries.
     pub watch: Vec<WatchRef>,
+    pub state_history: StateHistory,
+    /// Read only from workspaces saved before the Dataframe table: their
+    /// pinned variables move into a Dataframe pane and the list is dropped.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub pinned: Vec<WatchRef>,
     pub layout: LayoutState,
     pub csv_export: CsvExportConfig,

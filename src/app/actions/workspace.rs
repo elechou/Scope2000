@@ -12,7 +12,6 @@ use crate::app::state::{
 };
 use crate::console::LogLevel;
 use crate::theme;
-use crate::variable::WatchEntry;
 use crate::wave::tiles;
 
 impl ScopeApp {
@@ -86,14 +85,9 @@ impl ScopeApp {
             return;
         }
         self.workspace_watch_restored = true;
-        let (missing_pinned, missing_watch) = restore_watch_refs(
-            &mut self.inspector,
-            &self.workspace.pinned,
-            &self.workspace.watch,
-        );
-        self.project.unresolved.pinned = missing_pinned;
-        self.project.unresolved.watch = missing_watch;
-        self.reconcile_layout_refs();
+        self.inspector.restore_controller(&self.workspace);
+        self.sync_dataframe_pins();
+        self.refresh_unresolved_refs();
     }
 
     fn reconcile_layout_refs(&mut self) {
@@ -214,8 +208,7 @@ impl ScopeApp {
         self.workspace = workspace;
         self.wave.clear_binding();
         self.plot_data.clear();
-        self.inspector.pinned.clear();
-        self.inspector.watch_vars.clear();
+        self.inspector.clear_workspace_refs();
         self.project.unresolved = UnresolvedRefs::default();
         self.workspace_watch_restored = false;
         self.restore_workspace_layout();
@@ -319,15 +312,10 @@ impl ScopeApp {
 
         // Before a matching descriptor catalog has been reconciled, keep the
         // loaded name-based refs untouched. This prevents a mismatch catalog
-        // from erasing the active local project's pins and watches.
+        // from erasing the active local project's watches and history.
         if self.workspace_watch_restored {
-            let (pinned, watch) = snapshot_watch_refs(
-                &self.inspector,
-                &self.project.unresolved.pinned,
-                &self.project.unresolved.watch,
-            );
-            workspace.pinned = pinned;
-            workspace.watch = watch;
+            workspace.watch = snapshot_watch_refs(&self.inspector);
+            workspace.state_history = self.inspector.state_history.clone();
         }
 
         workspace.csv_export = CsvExportConfig {
@@ -394,84 +382,16 @@ impl ScopeApp {
     }
 }
 
-fn snapshot_watch_refs(
-    inspector: &crate::variable::InspectorState,
-    unresolved_pinned: &[String],
-    unresolved_watch: &[String],
-) -> (Vec<WatchRef>, Vec<WatchRef>) {
-    let mut pinned: Vec<String> = inspector
-        .pinned
-        .iter()
-        .filter_map(|&index| inspector.descriptors.get(index))
-        .map(|descriptor| descriptor.name.clone())
-        .collect();
-    for name in unresolved_pinned {
-        if !pinned.contains(name) {
-            pinned.push(name.clone());
-        }
-    }
-    let mut watch: Vec<WatchRef> = inspector
+fn snapshot_watch_refs(inspector: &crate::variable::InspectorState) -> Vec<WatchRef> {
+    inspector
         .watch_vars
         .iter()
         .map(|watch| WatchRef {
             var_name: watch.var_name.clone(),
-            write_buf: watch.write_buf.clone(),
-            write_selected: watch.write_selected,
+            row: Some(watch.row),
+            write_history: watch.write_history.clone(),
         })
-        .collect();
-    for name in unresolved_watch {
-        if !watch.iter().any(|watch| watch.var_name == *name) {
-            watch.push(WatchRef {
-                var_name: name.clone(),
-                ..WatchRef::default()
-            });
-        }
-    }
-    (
-        pinned
-            .into_iter()
-            .map(|var_name| WatchRef {
-                var_name,
-                ..WatchRef::default()
-            })
-            .collect(),
-        watch,
-    )
-}
-
-fn restore_watch_refs(
-    inspector: &mut crate::variable::InspectorState,
-    pinned: &[WatchRef],
-    watch: &[WatchRef],
-) -> (Vec<String>, Vec<String>) {
-    let mut missing_pinned = Vec::new();
-    inspector.pinned = pinned
-        .iter()
-        .filter_map(|watch| match inspector.index_by_name(&watch.var_name) {
-            Some(index) => Some(index),
-            None => {
-                missing_pinned.push(watch.var_name.clone());
-                None
-            }
-        })
-        .collect();
-    let mut missing_watch = Vec::new();
-    inspector.watch_vars = watch
-        .iter()
-        .filter_map(|watch| {
-            let Some(descriptor_index) = inspector.index_by_name(&watch.var_name) else {
-                missing_watch.push(watch.var_name.clone());
-                return None;
-            };
-            Some(WatchEntry {
-                var_name: watch.var_name.clone(),
-                descriptor_index,
-                write_buf: watch.write_buf.clone(),
-                write_selected: watch.write_selected,
-            })
-        })
-        .collect();
-    (missing_pinned, missing_watch)
+        .collect()
 }
 
 fn with_v2k_extension(mut path: PathBuf) -> PathBuf {

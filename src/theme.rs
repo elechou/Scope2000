@@ -237,6 +237,21 @@ pub fn setup_fonts_and_icons(ctx: &egui::Context) {
             "NerdSymbols".to_owned(),
         ],
     );
+    // Free-form notes may contain Chinese text missing from the bundled fonts.
+    #[cfg(windows)]
+    if let Some(root) = std::env::var_os("WINDIR")
+        && let Ok(bytes) = std::fs::read(std::path::PathBuf::from(root).join("Fonts/msyh.ttc"))
+    {
+        fonts.font_data.insert(
+            "YaHei".into(),
+            std::sync::Arc::new(egui::FontData::from_owned(bytes)),
+        );
+        fonts
+            .families
+            .get_mut(&egui::FontFamily::Proportional)
+            .unwrap()
+            .push("YaHei".into());
+    }
     ctx.set_fonts(fonts);
 }
 
@@ -819,10 +834,26 @@ fn action_button_response_sized(
     };
     let (rect, response) = ui.allocate_exact_size(size, sense);
 
+    paint_action_button(ui, rect, &response, text, color, enabled, 6);
+
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, text));
+
+    response
+}
+
+/// Shared colors and text positioning for toolbar buttons and full-cell switches.
+pub(crate) fn paint_action_button(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    response: &egui::Response,
+    text: &str,
+    color: Color32,
+    enabled: bool,
+    radius: u8,
+) {
     if ui.is_rect_visible(rect) {
-        let fill = interactive_button_fill(color, enabled, &response);
-        ui.painter()
-            .rect_filled(rect, egui::CornerRadius::same(6), fill);
+        let fill = interactive_button_fill(color, enabled, response);
+        ui.painter().rect_filled(rect, radius, fill);
 
         let font_id = egui::TextStyle::Button.resolve(ui.style());
         let text_pos = rect.center()
@@ -839,13 +870,9 @@ fn action_button_response_sized(
             egui::Align2::CENTER_CENTER,
             text,
             font_id,
-            action_text_color(color, enabled, &response),
+            action_text_color(color, enabled, response),
         );
     }
-
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, text));
-
-    response
 }
 
 fn action_button_size(ui: &egui::Ui, text: &str, min_width: f32) -> egui::Vec2 {

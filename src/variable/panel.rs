@@ -9,6 +9,8 @@ use crate::wave::dnd::{self, DragSource, DragSurface, DropAction, VarDragPayload
 use super::history::{parse_finite_f64, record_write_history};
 use super::{DescriptorEntry, InspectorState, WatchEntry};
 
+mod state_popup;
+
 // Nerd Font glyphs used by the Variable panels.
 const ICON_CHECK: &str = "\u{f00c}";
 const ICON_TRASH: &str = "\u{f1f8}";
@@ -388,11 +390,6 @@ pub(crate) fn format_scientific_short(value: f64) -> String {
     ))
 }
 
-fn parse_finite_f64(text: &str) -> Option<f64> {
-    let value = text.trim().parse::<f64>().ok()?;
-    value.is_finite().then_some(value)
-}
-
 fn same_numeric_value(a: f64, b: f64) -> bool {
     let norm = |v: f64| if v == 0.0 { 0.0 } else { v };
     norm(a).to_bits() == norm(b).to_bits()
@@ -593,7 +590,6 @@ fn show_value_write_popup(
                     ui.set_width(VALUE_POPUP_WIDTH);
 
                     // Input box + confirm checkmark button
-                    let parsed = parse_finite_f64(&watch.write_buf);
                     let mut submit_input = false;
                     ui.horizontal(|ui| {
                         let spacing = ui.spacing().item_spacing.x;
@@ -777,22 +773,7 @@ fn map_item_ui(
     } else {
         resp
     };
-    for watch in &inspector.watch_vars {
-        consider(&watch.var_name);
-    }
-    for (_, tile) in tree.tiles.iter() {
-        if let egui_tiles::Tile::Pane(pane) = tile
-            && pane.kind == crate::wave::pane::PaneKind::Dataframe
-        {
-            for series in &pane.series {
-                if series.visible {
-                    consider(&series.var_name);
-                }
-            }
-        }
-    }
-    dangling.sort_by(|a, b| crate::variable::natural_descriptor_cmp(a, b).then_with(|| a.cmp(b)));
-    dangling
+    resp
 }
 
 /// Remove every dangling variable (missing from the enumerated catalog) from
@@ -1593,54 +1574,7 @@ fn apply_watch_pick(
     row_index: usize,
     picked_names: &[String],
 ) -> bool {
-    let mut resolved = Vec::new();
-    for name in picked_names {
-        if let Some(def_idx) = inspector.descriptors.iter().position(|d| &d.name == name) {
-            resolved.push((def_idx, name.clone()));
-        }
-    }
-    if resolved.is_empty() {
-        return false;
-    }
-
-    let old = inspector
-        .watch_vars
-        .iter()
-        .position(|w| w.row == row_index)
-        .map(|idx| inspector.watch_vars.remove(idx));
-
-    make_watch_room(&mut inspector.watch_vars, row_index, resolved.len());
-
-    for (offset, (def_idx, name)) in resolved.into_iter().enumerate() {
-        let row = row_index + offset;
-        let entry = if let Some(prev) = old.as_ref().filter(|prev| prev.descriptor_index == def_idx)
-        {
-            WatchEntry {
-                var_name: name,
-                descriptor_index: def_idx,
-                row,
-                write_buf: prev.write_buf.clone(),
-                write_history: prev.write_history.clone(),
-            }
-        } else {
-            WatchEntry {
-                var_name: name,
-                descriptor_index: def_idx,
-                row,
-                write_buf: String::new(),
-                write_history: Vec::new(),
-            }
-        };
-        inspector.watch_vars.push(entry);
-    }
-    inspector.watch_vars.sort_by_key(|w| w.row);
-
-    if let Some(active_row) = inspector.active_write_popup
-        && !inspector.watch_vars.iter().any(|w| w.row == active_row)
-    {
-        inspector.active_write_popup = None;
-    }
-    true
+    add_watches(inspector, row_index, picked_names, true)
 }
 
 fn insert_watch_names_at_row(
@@ -1648,33 +1582,51 @@ fn insert_watch_names_at_row(
     target_row: usize,
     names: &[String],
 ) -> bool {
-    let mut to_add = Vec::new();
+    add_watches(inspector, target_row, names, false)
+}
+
+fn add_watches(
+    inspector: &mut InspectorState,
+    row: usize,
+    names: &[String],
+    replace: bool,
+) -> bool {
+    // Reject duplicates before removing the target, including overlapping groups.
+    let mut seen: std::collections::HashSet<_> = inspector
+        .watch_vars
+        .iter()
+        .filter(|w| !replace || w.row != row)
+        .map(|w| w.descriptor_index)
+        .collect();
+    let mut additions = Vec::new();
     for name in names {
         if let Some(index) = inspector.index_by_name(name)
             && seen.insert(name.clone())
         {
             additions.push(WatchEntry {
                 var_name: name.clone(),
-                descriptor_index: Some(index),
+                descriptor_index: index,
                 row: row + additions.len(),
                 write_buf: String::new(),
                 write_history: Vec::new(),
             });
         }
     }
-    if to_add.is_empty() {
+    if additions.is_empty() {
         return false;
     }
-    make_watch_room(&mut inspector.watch_vars, target_row, to_add.len());
-    for (offset, (def_idx, name)) in to_add.into_iter().enumerate() {
-        inspector.watch_vars.push(WatchEntry {
-            var_name: name,
-            descriptor_index: def_idx,
-            row: target_row + offset,
-            write_buf: String::new(),
-            write_history: Vec::new(),
-        });
+    if replace && let Some(pos) = inspector.watch_vars.iter().position(|w| w.row == row) {
+        let old = inspector.watch_vars.remove(pos);
+        if let Some(entry) = additions
+            .iter_mut()
+            .find(|w| w.descriptor_index == old.descriptor_index)
+        {
+            entry.write_history = old.write_history;
+            entry.write_buf = old.write_buf;
+        }
     }
+    make_watch_room(&mut inspector.watch_vars, row, additions.len());
+    inspector.watch_vars.extend(additions);
     inspector.watch_vars.sort_by_key(|w| w.row);
     true
 }
@@ -1806,6 +1758,7 @@ pub fn show_variables(
     let body_height = (ui.available_height() - header_h - 8.0).max(row_h);
     let table = TableBuilder::new(ui)
         .id_salt("var_ctrl_table_v4")
+        .animate_scrolling(false)
         .striped(false)
         .sense(egui::Sense::click_and_drag())
         .auto_shrink([false, false])
@@ -1815,7 +1768,8 @@ pub fn show_variables(
         .column(Column::exact(name_w).resizable(false)) // Name
         .column(Column::exact(value_w).resizable(false)); // Value
 
-    table
+    let mut visible_rows = Vec::new();
+    let table_output = table
         .header(header_h, |mut header| {
             header.col(|ui| {
                 ui.add_space(8.0);
@@ -1827,6 +1781,9 @@ pub fn show_variables(
             });
         })
         .body(|mut body| {
+            if inspector.history_panel.open {
+                state_popup::forward_scroll(body.ui_mut());
+            }
             let body_ctx = body.ui_mut().ctx().clone();
             let body_painter = body.ui_mut().painter().clone();
             body.rows(row_h, total_rows, |mut row| {
@@ -1917,6 +1874,9 @@ pub fn show_variables(
 
                     // Drop target: the whole row.
                     let row_resp = row.response();
+                    if inspector.history_panel.open {
+                        visible_rows.push((i, row_resp.rect.y_range()));
+                    }
                     if let Some(bg_idx) = bg_idx {
                         body_painter.set(
                             bg_idx,
@@ -2015,6 +1975,9 @@ pub fn show_variables(
                         );
                     });
                     let row_resp = row.response();
+                    if inspector.history_panel.open {
+                        visible_rows.push((i, row_resp.rect.y_range()));
+                    }
                     if let Some(bg_idx) = bg_idx {
                         body_painter.set(
                             bg_idx,
@@ -2236,14 +2199,6 @@ pub fn show_variables(
             );
         }
     }
-    // Both popup submissions and book Apply should flash, even for same-value writes.
-    if !to_write.is_empty() {
-        let start = Instant::now();
-        for &(index, _) in &to_write {
-            inspector.value_flashes.insert(index, start);
-        }
-        ui.ctx().request_repaint();
-    }
     *drop_hover_panel |= drop_hover;
 
     VariablesPanelOutput {
@@ -2337,6 +2292,7 @@ mod tests {
         move |events: Vec<egui::Event>, inspector: &mut InspectorState| {
             time.set(time.get() + 0.25);
             let input = egui::RawInput {
+                time: Some(time.get()),
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::pos2(0.0, 0.0),
                     egui::vec2(900.0, 600.0),
@@ -2482,9 +2438,7 @@ mod tests {
         state.state_history.record(&defs, &[(0, 123.), (1, 456.)]);
         run(vec![], &mut state);
         let (out, _) = run(vec![], &mut state);
-        let toggle = find_text_center(&out, HISTORY_BOOK_LABEL).unwrap();
-        let list = find_text_center(&out, "Variable List").unwrap();
-        assert!(list.x < toggle.x && (list.y - toggle.y).abs() < 3.0);
+        let toggle = find_text_center(&out, "Value History Book").unwrap();
         run(click_events(toggle), &mut state);
         let (out, _) = run(vec![], &mut state);
         let switch = find_text_center(&out, "<-").unwrap();
@@ -2559,8 +2513,6 @@ mod tests {
             run(click_events(apply), &mut state).1.to_write,
             vec![(0, 123.)]
         );
-        assert!(state.value_flashes.contains_key(&0));
-        assert!(!state.value_flashes.contains_key(&1));
         assert!(state.state_history.column(1).is_none());
         assert_eq!(state.state_history.column(0).unwrap()["b"], "456");
 
@@ -2628,10 +2580,10 @@ mod tests {
         let ctx = egui::Context::default();
         let mut inspector = InspectorState::default();
         inspector.set_descriptors(vec![param("ctrlModeCmd")]);
-        inspector.update_values(&[0], vec![3f32.to_bits()]);
+        inspector.values[0] = 3.0;
         inspector.watch_vars.push(WatchEntry {
             var_name: "ctrlModeCmd".into(),
-            descriptor_index: Some(0),
+            descriptor_index: 0,
             row: 0,
             write_buf: String::new(),
             write_history: vec!["6".into()],
@@ -2673,6 +2625,14 @@ mod tests {
         let check_pos = find_text_center(&full, ICON_CHECK).expect("check button should appear");
         let (_, panel_out) = run_frame(click_events(check_pos), &mut inspector);
         assert_eq!(panel_out.to_write, vec![(0, 12.5)]);
+        assert_eq!(
+            inspector.state_history.column(0).unwrap()["ctrlModeCmd"],
+            "12.5"
+        );
+        assert_eq!(
+            inspector.state_history.column(1).unwrap()["ctrlModeCmd"],
+            "6"
+        );
         assert_eq!(inspector.watch_vars[0].write_history, vec!["12.5", "6"]);
         assert!(inspector.watch_vars[0].write_buf.is_empty());
 
@@ -2694,32 +2654,7 @@ mod tests {
         let mut inspector = InspectorState::default();
         inspector.set_descriptors(["speed", "uvw.u", "uvw.v", "uvw.w"].map(param).to_vec());
 
-        let time = Cell::new(0.0_f64);
-        let run_frame = |events: Vec<egui::Event>, inspector: &mut InspectorState| {
-            let now = time.get();
-            time.set(now + 0.25);
-            let input = egui::RawInput {
-                time: Some(now),
-                screen_rect: Some(egui::Rect::from_min_size(
-                    egui::pos2(0.0, 0.0),
-                    egui::vec2(900.0, 600.0),
-                )),
-                events,
-                ..Default::default()
-            };
-            let mut out = None;
-            let mut full = ctx.run_ui(input, |ui| {
-                egui::Panel::left("project_panel")
-                    .exact_size(310.0)
-                    .show(ui, |ui| {
-                        out = Some(show_variables(
-                            ui, inspector, true, false, &mut false, &mut None,
-                        ));
-                    });
-            });
-            full.textures_delta.clear();
-            (full, out.unwrap())
-        };
+        let run_frame = panel_runner(&ctx);
 
         // Initial frames: 0 populated rows + trailing empty rows
         let _ = run_frame(vec![], &mut inspector);
@@ -2761,21 +2696,15 @@ mod tests {
             vec![(0, "speed"), (4, "uvw.u"), (5, "uvw.v"), (6, "uvw.w")]
         );
 
-        // Picking an already-watched variable ("speed") into another row (row 2) is allowed.
-        assert!(apply_watch_pick(&mut inspector, 2, &["speed".into()]));
+        // Picking an already-watched variable ("speed") into another row is ignored.
+        assert!(!apply_watch_pick(&mut inspector, 2, &["speed".into()]));
         assert_eq!(
             inspector
                 .watch_vars
                 .iter()
                 .map(|w| (w.row, w.var_name.as_str()))
                 .collect::<Vec<_>>(),
-            vec![
-                (0, "speed"),
-                (2, "speed"),
-                (4, "uvw.u"),
-                (5, "uvw.v"),
-                (6, "uvw.w")
-            ]
+            vec![(0, "speed"), (4, "uvw.u"), (5, "uvw.v"), (6, "uvw.w")]
         );
 
         // Open picker on populated row 0 ("speed"), type a filter,
@@ -3432,5 +3361,17 @@ mod tests {
             selection,
             crate::wave::selection::Selection::Series(df_id, 0)
         );
+        assert!(collect_dangling_vars(&inspector, &tree).is_empty());
+
+        // After clearing, button remains visible at the bottom (disabled) and clicking does nothing.
+        let _ = run_frame(vec![], &inspector, &tree, &mut filter);
+        let (out, win_rect, _) = run_frame(vec![], &inspector, &tree, &mut filter);
+        let disabled_btn = find_text_center(&out, "Clear Dangling Variables")
+            .expect("Clear Dangling Variables button should remain visible when empty");
+        assert!(win_rect.contains(disabled_btn));
+        assert!(find_text_center(&out, "gone.ctrl").is_none());
+        let (_, _, clicked_disabled) =
+            run_frame(click_events(disabled_btn), &inspector, &tree, &mut filter);
+        assert!(!clicked_disabled);
     }
 }
