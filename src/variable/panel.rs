@@ -1,4 +1,5 @@
 use std::cell::Cell;
+use std::time::{Duration, Instant};
 
 use eframe::egui;
 use egui_extras::{Column, TableBuilder};
@@ -14,6 +15,7 @@ mod state_popup;
 // Nerd Font glyphs used by the Variable panels.
 const ICON_CHECK: &str = "\u{f00c}";
 const ICON_TRASH: &str = "\u{f1f8}";
+const VALUE_FLASH_DURATION: Duration = Duration::from_millis(800);
 const VARMAP_TRASH_HEIGHT: f32 = 34.0;
 const VARMAP_TRASH_MARGIN: f32 = 6.0;
 const VARMAP_TRASH_RADIUS: u8 = 6;
@@ -415,6 +417,7 @@ fn value_cell_button(
     open: bool,
     writable: bool,
     row_alpha: f32,
+    flash_age: Option<Duration>,
 ) -> egui::Response {
     let desired = egui::vec2(ui.available_width().max(0.0), height);
     // Read-only cells sense clicks too: the row's context menu needs them.
@@ -431,6 +434,13 @@ fn value_cell_button(
         };
         if let Some(fill) = fill {
             ui.painter().rect_filled(rect, 0.0, fill);
+        }
+        if let Some(age) = flash_age {
+            let remaining = 1.0 - age.as_secs_f32() / VALUE_FLASH_DURATION.as_secs_f32();
+            let alpha = (80.0 * remaining * remaining * row_alpha).round() as u8;
+            ui.painter()
+                .rect_filled(rect, 0.0, egui::Color32::from_white_alpha(alpha));
+            ui.ctx().request_repaint();
         }
 
         let text_color =
@@ -773,7 +783,22 @@ fn map_item_ui(
     } else {
         resp
     };
-    resp
+    for watch in &inspector.watch_vars {
+        consider(&watch.var_name);
+    }
+    for (_, tile) in tree.tiles.iter() {
+        if let egui_tiles::Tile::Pane(pane) = tile
+            && pane.kind == crate::wave::pane::PaneKind::Dataframe
+        {
+            for series in &pane.series {
+                if series.visible {
+                    consider(&series.var_name);
+                }
+            }
+        }
+    }
+    dangling.sort_by(|a, b| crate::variable::natural_descriptor_cmp(a, b).then_with(|| a.cmp(b)));
+    dangling
 }
 
 /// Remove every dangling variable (missing from the enumerated catalog) from
@@ -1783,6 +1808,10 @@ pub fn show_variables(
         .column(Column::exact(name_w).resizable(false)) // Name
         .column(Column::exact(value_w).resizable(false)); // Value
 
+    let now = Instant::now();
+    inspector
+        .value_flashes
+        .retain(|_, start| now.duration_since(*start) < VALUE_FLASH_DURATION);
     let mut visible_rows = Vec::new();
     let table_output = table
         .header(header_h, |mut header| {
@@ -2214,6 +2243,14 @@ pub fn show_variables(
             );
         }
     }
+    // Both popup submissions and book Apply should flash, even for same-value writes.
+    if !to_write.is_empty() {
+        let start = Instant::now();
+        for &(index, _) in &to_write {
+            inspector.value_flashes.insert(index, start);
+        }
+        ui.ctx().request_repaint();
+    }
     *drop_hover_panel |= drop_hover;
 
     VariablesPanelOutput {
@@ -2528,6 +2565,8 @@ mod tests {
             run(click_events(apply), &mut state).1.to_write,
             vec![(0, 123.)]
         );
+        assert!(state.value_flashes.contains_key(&0));
+        assert!(!state.value_flashes.contains_key(&1));
         assert!(state.state_history.column(1).is_none());
         assert_eq!(state.state_history.column(0).unwrap()["b"], "456");
 
@@ -2595,7 +2634,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut inspector = InspectorState::default();
         inspector.set_descriptors(vec![param("ctrlModeCmd")]);
-        inspector.values[0] = 3.0;
+        inspector.update_values(&[0], vec![3f32.to_bits()]);
         inspector.watch_vars.push(WatchEntry {
             var_name: "ctrlModeCmd".into(),
             descriptor_index: 0,
@@ -2633,6 +2672,7 @@ mod tests {
         // Click history button "6" -> immediately sends write 6.0
         let (_, panel_out) = run_frame(click_events(hist_pos), &mut inspector);
         assert_eq!(panel_out.to_write, vec![(0, 6.0)]);
+        assert!(inspector.value_flashes.remove(&0).is_some());
 
         // Type new input and click checkmark button -> immediately sends write and records history
         inspector.watch_vars[0].write_buf = "12.5".into();
@@ -2640,6 +2680,7 @@ mod tests {
         let check_pos = find_text_center(&full, ICON_CHECK).expect("check button should appear");
         let (_, panel_out) = run_frame(click_events(check_pos), &mut inspector);
         assert_eq!(panel_out.to_write, vec![(0, 12.5)]);
+        assert!(inspector.value_flashes.contains_key(&0));
         assert_eq!(
             inspector.state_history.column(0).unwrap()["ctrlModeCmd"],
             "12.5"

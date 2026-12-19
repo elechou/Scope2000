@@ -78,6 +78,8 @@ pub struct InspectorState {
     /// Row whose value-write popup is currently open.
     pub active_write_popup: Option<usize>,
     pub values: Vec<Option<f64>>,
+    /// Keyed by descriptor so the highlight follows the variable across rows.
+    value_flashes: HashMap<usize, Instant>,
 }
 
 impl InspectorState {
@@ -191,6 +193,7 @@ impl InspectorState {
     }
 
     pub fn update_values(&mut self, indexes: &[usize], values: Vec<u32>) {
+        let now = Instant::now();
         for (&index, bits) in indexes.iter().zip(values.into_iter()) {
             let Some(descriptor) = self.descriptors.get(index) else {
                 continue;
@@ -199,6 +202,10 @@ impl InspectorState {
                 continue;
             };
             if let Some(slot) = self.values.get_mut(index) {
+                // Compare bits: a steady NaN must not flash on every poll.
+                if slot.is_some_and(|old| old.to_bits() != raw.to_bits()) {
+                    self.value_flashes.insert(index, now);
+                }
                 *slot = Some(raw);
             }
         }
