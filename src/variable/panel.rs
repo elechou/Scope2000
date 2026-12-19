@@ -10,16 +10,87 @@ use super::history::{parse_finite_f64, record_write_history};
 use super::{DescriptorEntry, InspectorState, WatchEntry};
 
 // Nerd Font glyphs used by the Variable panels.
-const ICON_ARROW_LEFT: &str = "\u{f060}";
+const ICON_CHECK: &str = "\u{f00c}";
 const ICON_TRASH: &str = "\u{f1f8}";
 const VARMAP_TRASH_HEIGHT: f32 = 34.0;
 const VARMAP_TRASH_MARGIN: f32 = 6.0;
 const VARMAP_TRASH_RADIUS: u8 = 6;
 /// Gap between the trash glyph and its label.
 const VARMAP_TRASH_ICON_GAP: f32 = 6.0;
-const VAR_CTRL_ARROW_W: f32 = 24.0;
 const VAR_CTRL_MIN_TEXT_COL_W: f32 = 40.0;
 const VALUE_SIGNIFICANT_DIGITS: usize = 6;
+const VALUE_POPUP_WIDTH: f32 = 220.0;
+const VALUE_POPUP_GAP: f32 = 10.0;
+const VALUE_POPUP_HISTORY_MAX_HEIGHT: f32 = 140.0;
+const VAR_PICKER_MIN_WIDTH: f32 = 260.0;
+const VAR_PICKER_MAX_WIDTH: f32 = 420.0;
+const VAR_PICKER_MAX_HEIGHT: f32 = 260.0;
+const VAR_PICKER_GAP: f32 = 2.0;
+
+/// Empty placeholder rows always rendered below the last populated row.
+pub(crate) const TRAILING_EMPTY_ROWS: usize = 3;
+/// Minimum number of rows displayed by default in Variable Controller.
+const VAR_CTRL_DEFAULT_ROWS: usize = 20;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum VarPickerOwner {
+    VariableController,
+    Dataframe(egui_tiles::TileId),
+}
+
+#[derive(Clone, Debug)]
+struct ActiveVarPicker {
+    owner: VarPickerOwner,
+    row_index: usize,
+    filter: String,
+}
+
+fn active_var_picker_id() -> egui::Id {
+    egui::Id::unique("active_var_picker_state")
+}
+
+pub(crate) fn is_var_picker_open(
+    ctx: &egui::Context,
+    owner: &VarPickerOwner,
+    row_index: usize,
+) -> bool {
+    ctx.data(|data| {
+        data.get_temp::<ActiveVarPicker>(active_var_picker_id())
+            .is_some_and(|p| &p.owner == owner && p.row_index == row_index)
+    })
+}
+
+pub(crate) fn clear_var_picker(ctx: &egui::Context) {
+    ctx.data_mut(|data| {
+        data.remove::<ActiveVarPicker>(active_var_picker_id());
+    });
+}
+
+/// Toggle the variable picker dropdown on `(owner, row_index)`.
+/// Returns `true` if the picker was just opened, `false` if toggled closed.
+pub(crate) fn toggle_var_picker(
+    ctx: &egui::Context,
+    owner: VarPickerOwner,
+    row_index: usize,
+) -> bool {
+    let already_open = is_var_picker_open(ctx, &owner, row_index);
+    if already_open {
+        clear_var_picker(ctx);
+        false
+    } else {
+        ctx.data_mut(|data| {
+            data.insert_temp(
+                active_var_picker_id(),
+                ActiveVarPicker {
+                    owner,
+                    row_index,
+                    filter: String::new(),
+                },
+            );
+        });
+        true
+    }
+}
 
 fn text_width(ui: &egui::Ui, text: &str, font_id: &egui::FontId, color: egui::Color32) -> f32 {
     ui.painter()
@@ -179,7 +250,6 @@ pub(crate) fn table_name_cell(
                     &display,
                     font_id,
                     color,
-                    missing,
                 );
             }
         }
@@ -187,28 +257,19 @@ pub(crate) fn table_name_cell(
     let response = if editable && response.hovered() && !response.dragged() {
         response.on_hover_cursor(egui::CursorIcon::PointingHand)
     } else {
-        ui.text_style_height(&egui::TextStyle::Body)
+        response
     };
-    let (rect, _) = ui.allocate_exact_size(
-        egui::vec2(available.x.max(0.0), height),
-        egui::Sense::hover(),
-    );
-    let font_id = egui::TextStyle::Monospace.resolve(ui.style());
-    let display = truncate_from_start_to_width(ui, name, &font_id, color, rect.width());
-    if ui.is_rect_visible(rect) && !display.is_empty() {
-        ui.painter().text(
-            rect.left_center(),
-            egui::Align2::LEFT_CENTER,
-            &display,
-            font_id,
-            color,
-        );
+    if let Some(name) = name
+        && truncated
+    {
+        response.on_hover_text(name)
+    } else {
+        response
     }
-    display != name
 }
 
 fn variable_controller_min_text_width(flexible_w: f32) -> f32 {
-    VAR_CTRL_MIN_TEXT_COL_W.min(flexible_w / 3.0)
+    VAR_CTRL_MIN_TEXT_COL_W.min(flexible_w * 0.5)
 }
 
 fn clamp_variable_controller_name_width(name_w: f32, flexible_w: f32) -> f32 {
@@ -216,32 +277,32 @@ fn clamp_variable_controller_name_width(name_w: f32, flexible_w: f32) -> f32 {
         return 0.0;
     }
     let min = variable_controller_min_text_width(flexible_w);
-    let max = (flexible_w - min * 2.0).max(min);
+    let max = (flexible_w - min).max(min);
     name_w.clamp(min, max)
 }
 
-fn variable_controller_column_widths(ui: &egui::Ui, flexible_w: f32) -> [f32; 3] {
-    let id = ui.scope_id().with("var_ctrl_name_width_v1");
-    let default_name_w = flexible_w * 0.4;
+fn variable_controller_column_widths(ui: &egui::Ui, flexible_w: f32) -> [f32; 2] {
+    let id = ui.scope_id().with("var_ctrl_name_width_v2");
+    let default_name_w = flexible_w * 0.58;
     let name_w = ui
         .data_mut(|data| data.get_temp::<f32>(id))
         .unwrap_or(default_name_w);
     let name_w = clamp_variable_controller_name_width(name_w, flexible_w);
-    let shared_w = ((flexible_w - name_w) * 0.5).max(0.0);
-    [name_w, shared_w, shared_w]
+    let value_w = (flexible_w - name_w).max(0.0);
+    [name_w, value_w]
 }
 
 fn show_variable_controller_resize_handle(
     ui: &mut egui::Ui,
     table_left: f32,
     table_top: f32,
+    header_bottom: f32,
     table_bottom: f32,
-    spacing_x: f32,
     flexible_w: f32,
     name_w: f32,
 ) {
-    let id = ui.scope_id().with("var_ctrl_name_width_v1");
-    let handle_x = table_left + name_w + spacing_x * 0.5;
+    let id = ui.scope_id().with("var_ctrl_name_width_v2");
+    let handle_x = table_left + name_w;
     let line_rect = egui::Rect::from_min_max(
         egui::pos2(handle_x, table_top),
         egui::pos2(handle_x, table_bottom),
@@ -262,19 +323,14 @@ fn show_variable_controller_resize_handle(
     if response.hovered() || response.dragged() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeColumn);
     }
-    let stroke = if response.dragged() {
-        ui.style().visuals.widgets.active.bg_stroke
-    } else if response.hovered() {
-        ui.style().visuals.widgets.hovered.bg_stroke
-    } else {
-        ui.visuals().widgets.noninteractive.bg_stroke
-    };
-    ui.painter().line_segment(
-        [
-            egui::pos2(handle_x, table_top),
-            egui::pos2(handle_x, table_bottom),
-        ],
-        stroke,
+    theme::paint_table_column_divider(
+        ui,
+        handle_x,
+        table_top,
+        header_bottom,
+        table_bottom,
+        response.hovered(),
+        response.dragged(),
     );
 }
 
@@ -319,36 +375,25 @@ pub(crate) fn format_short_value(value: f64) -> String {
     }
 }
 
-pub(crate) fn format_scientific_short(value: f64) -> String {
-    if value == 0.0 {
-        return "0".to_owned();
-    }
-    if !value.is_finite() {
-        return value.to_string();
-    }
-    trim_float_text(format!(
-        "{value:.precision$e}",
-        precision = VALUE_SIGNIFICANT_DIGITS - 1
-    ))
+fn parse_finite_f64(text: &str) -> Option<f64> {
+    let value = text.trim().parse::<f64>().ok()?;
+    value.is_finite().then_some(value)
 }
 
-fn missing_value_cell(ui: &mut egui::Ui, height: f32, row_alpha: f32) -> egui::Response {
-    let desired = egui::vec2(ui.available_width().max(0.0), height);
-    let (rect, response) = ui.allocate_exact_size(desired, egui::Sense::hover());
-    if ui.is_rect_visible(rect) {
-        let font_id = egui::TextStyle::Monospace.resolve(ui.style());
-        let mut painter = ui.painter().clone();
-        let text_clip = rect.shrink2(egui::vec2(8.0_f32.min(rect.width() * 0.5), 0.0));
-        painter.set_clip_rect(ui.clip_rect().intersect(text_clip));
-        painter.text(
-            rect.left_center() + egui::vec2(8.0, 0.0),
-            egui::Align2::LEFT_CENTER,
-            "-",
-            font_id,
-            theme::RED.gamma_multiply(row_alpha),
-        );
+fn same_numeric_value(a: f64, b: f64) -> bool {
+    let norm = |v: f64| if v == 0.0 { 0.0 } else { v };
+    norm(a).to_bits() == norm(b).to_bits()
+}
+
+fn record_write_history(history: &mut Vec<String>, raw_input: &str, value: f64) {
+    let trimmed = raw_input.trim();
+    if trimmed.is_empty() {
+        return;
     }
-    response
+    history.retain(|existing| {
+        parse_finite_f64(existing).map_or(existing != trimmed, |v| !same_numeric_value(v, value))
+    });
+    history.insert(0, trimmed.to_owned());
 }
 
 /// Controller Value cell. Parameters open the write popup on click; every other
@@ -360,7 +405,6 @@ fn value_cell_button(
     open: bool,
     writable: bool,
     row_alpha: f32,
-    flash_age: Option<Duration>,
 ) -> egui::Response {
     let desired = egui::vec2(ui.available_width().max(0.0), height);
     // Read-only cells sense clicks too: the row's context menu needs them.
@@ -377,12 +421,6 @@ fn value_cell_button(
         };
         if let Some(fill) = fill {
             ui.painter().rect_filled(rect, 0.0, fill);
-        }
-        if let Some(age) = flash_age {
-            let remaining = 1.0 - age.as_secs_f32() / VALUE_FLASH_DURATION.as_secs_f32();
-            let alpha = (80.0 * remaining * remaining * row_alpha).round() as u8;
-            ui.painter()
-                .rect_filled(rect, 3.0, theme::WIDGET_HOVER.gamma_multiply(row_alpha));
         }
 
         let text_color =
@@ -439,8 +477,6 @@ fn history_value_button(
         let hovered = enabled && !suppress_hover && response.hovered();
         let fill = if pressed {
             theme::SELECT_BG
-        } else if hovered {
-            theme::WIDGET_HOVER
         } else {
             theme::WIDGET_BG
         };
@@ -497,7 +533,6 @@ fn value_popup_shadow() -> egui::Shadow {
         spread: 0,
         color: egui::Color32::from_black_alpha(192),
     }
-    response
 }
 
 fn value_popup_clicked_outside(ui: &egui::Ui, popup_rect: egui::Rect, anchor: egui::Rect) -> bool {
@@ -527,20 +562,6 @@ fn show_value_write_popup(
     };
     let popup_id = egui::Id::unique(("var_value_write_popup", watch.row, &watch.var_name));
     let height_id = popup_id.with("last_height");
-    let suppress_hover_id = popup_id.with("suppress_history_hover");
-    let hover_pos = ui.ctx().input(|i| i.pointer.hover_pos());
-    let mut suppress_hover = false;
-    ui.ctx().data_mut(|data| {
-        if focus_input {
-            data.remove_temp::<egui::Pos2>(suppress_hover_id);
-        } else if let Some(click_pos) = data.get_temp::<egui::Pos2>(suppress_hover_id) {
-            if hover_pos.is_some_and(|pos| pos.distance(click_pos) <= 3.0) {
-                suppress_hover = true;
-            } else {
-                data.remove_temp::<egui::Pos2>(suppress_hover_id);
-            }
-        }
-    });
     let prev_height = ui
         .ctx()
         .data(|data| data.get_temp::<f32>(height_id))
@@ -559,6 +580,7 @@ fn show_value_write_popup(
                     ui.set_width(VALUE_POPUP_WIDTH);
 
                     // Input box + confirm checkmark button
+                    let parsed = parse_finite_f64(&watch.write_buf);
                     let mut submit_input = false;
                     ui.horizontal(|ui| {
                         let spacing = ui.spacing().item_spacing.x;
@@ -595,11 +617,7 @@ fn show_value_write_popup(
                     {
                         record_write_history(&mut watch.write_history, &watch.write_buf, value);
                         watch.write_buf.clear();
-                        to_write.push((descriptor_index, value));
-                        if let Some(pos) = hover_pos {
-                            ui.ctx()
-                                .data_mut(|data| data.insert_temp(suppress_hover_id, pos));
-                        }
+                        to_write.push((watch.descriptor_index, value));
                     }
 
                     // History label + all history input buttons
@@ -617,11 +635,10 @@ fn show_value_write_popup(
                     if watch.write_history.is_empty() {
                         ui.label(egui::RichText::new("No history").color(theme::TEXT_SUBDUED));
                     } else {
-                        let mut clicked = None;
+                        let mut clicked_value = None;
                         egui::ScrollArea::vertical()
                             .id_salt(popup_id.with("history_scroll"))
                             .auto_shrink([false, true])
-                            .min_scrolled_height(VALUE_POPUP_HISTORY_MAX_HEIGHT)
                             .max_height(VALUE_POPUP_HISTORY_MAX_HEIGHT)
                             .show(ui, |ui| {
                                 ui.horizontal_wrapped(|ui| {
@@ -637,19 +654,13 @@ fn show_value_write_popup(
                                         .clicked()
                                             && let Some(value) = parse_finite_f64(entry)
                                         {
-                                            clicked = Some((entry.clone(), value));
+                                            clicked_value = Some(value);
                                         }
                                     }
                                 });
                             });
-                        if let Some((entry, value)) = clicked {
-                            record_write_history(&mut watch.write_history, &entry, value);
-                            to_write.push((descriptor_index, value));
-                            if let Some(pos) = hover_pos {
-                                ui.ctx()
-                                    .data_mut(|data| data.insert_temp(suppress_hover_id, pos));
-                            }
-                            ui.ctx().request_repaint();
+                        if let Some(value) = clicked_value {
+                            to_write.push((watch.descriptor_index, value));
                         }
                     }
 
@@ -1182,9 +1193,30 @@ fn show_map_entry(
     }
 }
 
-// ---------------------------------------------------------------------------
-// Variables panel (Variable Controller)
-// ---------------------------------------------------------------------------
+fn var_picker_popup_pos(
+    ui: &egui::Ui,
+    anchor: egui::Rect,
+    width: f32,
+    height_hint: f32,
+) -> egui::Pos2 {
+    let content = ui.ctx().content_rect();
+    let popup_x = anchor.left().clamp(
+        content.left(),
+        (content.right() - width).max(content.left()),
+    );
+    let below_y = anchor.bottom() + VAR_PICKER_GAP;
+    let above_y = anchor.top() - VAR_PICKER_GAP - height_hint;
+    let popup_y = if below_y + height_hint <= content.bottom() || above_y < content.top() {
+        below_y
+    } else {
+        above_y
+    }
+    .clamp(
+        content.top(),
+        (content.bottom() - height_hint).max(content.top()),
+    );
+    egui::pos2(popup_x, popup_y)
+}
 
 fn count_entry_leaves(entry: &DescriptorEntry) -> usize {
     match entry {
@@ -1193,7 +1225,7 @@ fn count_entry_leaves(entry: &DescriptorEntry) -> usize {
     }
 }
 
-pub fn show_variables(
+fn show_picker_entry(
     ui: &mut egui::Ui,
     entry: &DescriptorEntry,
     filter: &str,
@@ -1319,81 +1351,16 @@ pub fn show_variables(
     }
 }
 
-/// iOS-style circular `×` button for clearing the picker search box:
-/// muted grey when disabled, bright circle with dark `×` when enabled.
-fn picker_clear_circle_button(
-    ui: &mut egui::Ui,
-    enabled: bool,
-    size: egui::Vec2,
-) -> egui::Response {
-    let enabled = enabled && ui.is_enabled();
-    let sense = if enabled {
-        egui::Sense::click()
-    } else {
-        egui::Sense::hover()
-    };
-    let (rect, response) = ui.allocate_exact_size(size, sense);
-
-    if ui.is_rect_visible(rect) {
-        let y_shift = if enabled && response.is_pointer_button_down_on() {
-            0.5
-        } else {
-            0.0
-        };
-        let center = rect.center() + egui::vec2(0.0, y_shift);
-        let radius = 7.5_f32.min(rect.width().min(rect.height()) * 0.4);
-        let (circle_fill, x_color) = if !enabled {
-            (theme::WIDGET_BG, theme::TEXT_SUBDUED.gamma_multiply(0.55))
-        } else if response.is_pointer_button_down_on() {
-            (
-                theme::mix_color(theme::TEXT_DEFAULT, theme::BG_BODY, 0.15),
-                theme::BG_BODY,
-            )
-        } else if response.hovered() {
-            (theme::TEXT_STRONG, theme::BG_BODY)
-        } else {
-            (theme::TEXT_DEFAULT, theme::BG_BODY)
-        };
-
-        let painter = ui.painter();
-        painter.circle_filled(center, radius, circle_fill);
-        let d = 3.0;
-        let stroke = egui::Stroke::new(1.6_f32, x_color);
-        painter.line_segment(
-            [center + egui::vec2(-d, -d), center + egui::vec2(d, d)],
-            stroke,
-        );
-        painter.line_segment(
-            [center + egui::vec2(d, -d), center + egui::vec2(-d, d)],
-            stroke,
-        );
-    }
-
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, "Clear search"));
-    response
-}
-
-/// Action returned by [`show_var_picker_popup`].
-pub(crate) enum VarPickerAction {
-    /// User picked a variable or struct (flattened into leaf names) for `row_index`.
-    Pick {
-        row_index: usize,
-        names: Vec<String>,
-    },
-    /// User clicked the trash button or pressed Delete to clear the cell at `row_index`.
-    Clear { row_index: usize },
-}
-
 /// Show the shared variable picker dropdown anchored to a clicked Name cell.
-/// Returns a [`VarPickerAction`] when the user selects a variable/struct or clears the cell.
+/// Returns `Some((row_index, picked_var_names))` when the user selects a variable
+/// or structure (flattened into all its leaf sub-variables).
 pub(crate) fn show_var_picker_popup(
     ui: &egui::Ui,
     owner: &VarPickerOwner,
     inspector: &InspectorState,
     anchor: egui::Rect,
     focus_filter: bool,
-    cell_occupied: bool,
-) -> Option<VarPickerAction> {
+) -> Option<(usize, Vec<String>)> {
     let mut state = ui
         .ctx()
         .data(|data| data.get_temp::<ActiveVarPicker>(active_var_picker_id()))?;
@@ -1406,30 +1373,19 @@ pub(crate) fn show_var_picker_popup(
         .width()
         .clamp(VAR_PICKER_MIN_WIDTH, VAR_PICKER_MAX_WIDTH)
         .min(content.width().max(120.0));
-    let max_list_height = VAR_PICKER_MAX_HEIGHT.min((content.height() - 80.0).max(64.0));
     let popup_id = egui::Id::unique((
         "var_name_picker_popup",
         format!("{owner:?}"),
         state.row_index,
     ));
-    let filter_edit_id = popup_id.with("filter");
-    let prev_height = state.last_height.unwrap_or(220.0);
+    let height_id = popup_id.with("last_height");
+    let prev_height = ui
+        .ctx()
+        .data(|data| data.get_temp::<f32>(height_id))
+        .unwrap_or(220.0);
     let pos = var_picker_popup_pos(ui, anchor, popup_width, prev_height);
 
-    let filter_focused = ui.ctx().memory(|m| m.has_focus(filter_edit_id));
-    if !focus_filter
-        && (state.filter.is_empty() || !filter_focused)
-        && ui
-            .ctx()
-            .input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Delete))
-    {
-        let row_index = state.row_index;
-        clear_var_picker(ui.ctx());
-        return cell_occupied.then_some(VarPickerAction::Clear { row_index });
-    }
-
     let mut selected: Option<Vec<String>> = None;
-    let mut clear_cell = false;
     let resp = egui::Area::new(popup_id)
         .order(egui::Order::Foreground)
         .fixed_pos(pos)
@@ -1441,45 +1397,15 @@ pub(crate) fn show_var_picker_popup(
                 .show(ui, |ui| {
                     ui.set_width(popup_width);
 
-                    let btn_size =
-                        egui::vec2(theme::ACTION_BUTTON_HEIGHT, theme::ACTION_BUTTON_HEIGHT);
-                    let gap = 4.0;
-                    let edit_w = (popup_width - btn_size.x * 2.0 - gap * 2.0).max(80.0);
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = gap;
-                        let edit_resp = ui.add_sized(
-                            egui::vec2(edit_w, theme::ACTION_BUTTON_HEIGHT),
-                            egui::TextEdit::singleline(&mut state.filter)
-                                .id(filter_edit_id)
-                                .align(egui::Align2::LEFT_CENTER)
-                                .hint_text("Search Variable Name"),
-                        );
-                        if focus_filter {
-                            edit_resp.request_focus();
-                        }
-
-                        let has_filter = !state.filter.is_empty();
-                        if picker_clear_circle_button(ui, has_filter, btn_size)
-                            .on_hover_text("Clear search")
-                            .clicked()
-                        {
-                            state.filter.clear();
-                            edit_resp.request_focus();
-                        }
-
-                        if theme::action_button_response_w(
-                            ui,
-                            ICON_TRASH,
-                            theme::RED,
-                            cell_occupied,
-                            theme::ACTION_BUTTON_HEIGHT,
-                        )
-                        .on_hover_text("Clear cell")
-                        .clicked()
-                        {
-                            clear_cell = true;
-                        }
-                    });
+                    let edit_resp = ui.add_sized(
+                        egui::vec2(ui.available_width(), theme::ACTION_BUTTON_HEIGHT),
+                        egui::TextEdit::singleline(&mut state.filter)
+                            .align(egui::Align2::LEFT_CENTER)
+                            .hint_text("Search Variable Name"),
+                    );
+                    if focus_filter {
+                        edit_resp.request_focus();
+                    }
 
                     ui.add_space(4.0);
                     let filter = state.filter.to_lowercase();
@@ -1491,8 +1417,7 @@ pub(crate) fn show_var_picker_popup(
                         egui::ScrollArea::vertical()
                             .id_salt(popup_id.with("scroll"))
                             .auto_shrink([false, true])
-                            .min_scrolled_height(max_list_height)
-                            .max_height(max_list_height)
+                            .max_height(VAR_PICKER_MAX_HEIGHT)
                             .show(ui, |ui| {
                                 for entry in &inspector.entries {
                                     show_picker_entry(ui, entry, &filter, &mut selected);
@@ -1507,22 +1432,13 @@ pub(crate) fn show_var_picker_popup(
                 });
         });
 
-    let actual_height = resp.response.rect.height();
-    state.last_height = Some(actual_height);
-    if (actual_height - prev_height).abs() > 1.0 {
-        ui.ctx().request_repaint();
-    }
-
-    if clear_cell {
-        let row_index = state.row_index;
-        clear_var_picker(ui.ctx());
-        return Some(VarPickerAction::Clear { row_index });
-    }
+    ui.ctx()
+        .data_mut(|data| data.insert_temp(height_id, resp.response.rect.height()));
 
     if let Some(names) = selected {
         let row_index = state.row_index;
         clear_var_picker(ui.ctx());
-        return Some(VarPickerAction::Pick { row_index, names });
+        return Some((row_index, names));
     }
 
     let escape_pressed = ui.ctx().input(|i| i.key_pressed(egui::Key::Escape));
@@ -1563,7 +1479,54 @@ fn apply_watch_pick(
     row_index: usize,
     picked_names: &[String],
 ) -> bool {
-    add_watches(inspector, row_index, picked_names, true)
+    let mut resolved = Vec::new();
+    for name in picked_names {
+        if let Some(def_idx) = inspector.descriptors.iter().position(|d| &d.name == name) {
+            resolved.push((def_idx, name.clone()));
+        }
+    }
+    if resolved.is_empty() {
+        return false;
+    }
+
+    let old = inspector
+        .watch_vars
+        .iter()
+        .position(|w| w.row == row_index)
+        .map(|idx| inspector.watch_vars.remove(idx));
+
+    make_watch_room(&mut inspector.watch_vars, row_index, resolved.len());
+
+    for (offset, (def_idx, name)) in resolved.into_iter().enumerate() {
+        let row = row_index + offset;
+        let entry = if let Some(prev) = old.as_ref().filter(|prev| prev.descriptor_index == def_idx)
+        {
+            WatchEntry {
+                var_name: name,
+                descriptor_index: def_idx,
+                row,
+                write_buf: prev.write_buf.clone(),
+                write_history: prev.write_history.clone(),
+            }
+        } else {
+            WatchEntry {
+                var_name: name,
+                descriptor_index: def_idx,
+                row,
+                write_buf: String::new(),
+                write_history: Vec::new(),
+            }
+        };
+        inspector.watch_vars.push(entry);
+    }
+    inspector.watch_vars.sort_by_key(|w| w.row);
+
+    if let Some(active_row) = inspector.active_write_popup
+        && !inspector.watch_vars.iter().any(|w| w.row == active_row)
+    {
+        inspector.active_write_popup = None;
+    }
+    true
 }
 
 fn insert_watch_names_at_row(
@@ -1571,23 +1534,7 @@ fn insert_watch_names_at_row(
     target_row: usize,
     names: &[String],
 ) -> bool {
-    add_watches(inspector, target_row, names, false)
-}
-
-fn add_watches(
-    inspector: &mut InspectorState,
-    row: usize,
-    names: &[String],
-    replace: bool,
-) -> bool {
-    // Reject duplicates before removing the target, including overlapping groups.
-    let mut seen: std::collections::HashSet<String> = inspector
-        .watch_vars
-        .iter()
-        .filter(|w| !replace || w.row != row)
-        .map(|w| w.var_name.clone())
-        .collect();
-    let mut additions = Vec::new();
+    let mut to_add = Vec::new();
     for name in names {
         if let Some(index) = inspector.index_by_name(name)
             && seen.insert(name.clone())
@@ -1601,18 +1548,19 @@ fn add_watches(
             });
         }
     }
-    if additions.is_empty() {
+    if to_add.is_empty() {
         return false;
     }
-    if replace && let Some(pos) = inspector.watch_vars.iter().position(|w| w.row == row) {
-        let old = inspector.watch_vars.remove(pos);
-        if let Some(entry) = additions.iter_mut().find(|w| w.var_name == old.var_name) {
-            entry.write_history = old.write_history;
-            entry.write_buf = old.write_buf;
-        }
+    make_watch_room(&mut inspector.watch_vars, target_row, to_add.len());
+    for (offset, (def_idx, name)) in to_add.into_iter().enumerate() {
+        inspector.watch_vars.push(WatchEntry {
+            var_name: name,
+            descriptor_index: def_idx,
+            row: target_row + offset,
+            write_buf: String::new(),
+            write_history: Vec::new(),
+        });
     }
-    make_watch_room(&mut inspector.watch_vars, row, additions.len());
-    inspector.watch_vars.extend(additions);
     inspector.watch_vars.sort_by_key(|w| w.row);
     true
 }
@@ -1642,7 +1590,7 @@ pub struct VariablesPanelOutput {
     pub to_write: Vec<(usize, f64)>,
     /// Watch list changed (insert/remove/reorder): refresh the values.
     pub watch_changed: bool,
-    /// User clicked the "Variable List" button to toggle the catalog window.
+    /// User clicked the "All Variables" button to toggle the catalog window.
     pub toggle_all_variables: bool,
 }
 
@@ -1707,51 +1655,67 @@ pub fn show_variables(
     let mut insert_at: Option<(usize, Vec<String>)> = None;
     let mut drop_hover = false;
     let mut reorder: Option<(usize, usize)> = None;
+    let mut toggle_popup: Option<(usize, egui::Rect)> = None;
+    let mut active_anchor: Option<egui::Rect> = None;
+    let mut toggle_picker: Option<(usize, egui::Rect)> = None;
+    let mut active_picker_anchor: Option<egui::Rect> = None;
 
     // Mark start of this section so we can scope the drop target rect.
     let section_top = ui.cursor().top();
 
-    let row_h = 20.0;
-    let num_rows = inspector.watch_vars.len();
+    let header_h = 24.0;
+    let row_h = 24.0;
+    let last_occupied = inspector.watch_vars.iter().map(|w| w.row).max();
+    let total_rows =
+        VAR_CTRL_DEFAULT_ROWS.max(last_occupied.map_or(0, |last| last + 1 + TRAILING_EMPTY_ROWS));
 
-    // Suppress row hover highlight
+    // Suppress row hover highlight and zero out table item spacing so header,
+    // zebra rows, and hairlines align flush with zero horizontal overhang.
     let saved_hover_bg = ui.visuals().widgets.hovered.bg_fill;
+    let saved_item_spacing = ui.spacing().item_spacing;
     ui.visuals_mut().widgets.hovered.bg_fill = egui::Color32::TRANSPARENT;
+    ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
 
     let table_left = ui.cursor().left();
     let table_top = ui.cursor().top();
-    let spacing_x = ui.spacing().item_spacing.x;
-    let flexible_w = (ui.available_width() - VAR_CTRL_ARROW_W - spacing_x * 3.0).max(0.0);
-    let [name_w, value_w, input_w] = variable_controller_column_widths(ui, flexible_w);
+    let table_width = ui.available_width();
+    let table_x_range = egui::Rangef::new(table_left, table_left + table_width);
+    let header_bottom = table_top + header_h;
+    let flexible_w = table_width.max(0.0);
+    let [name_w, value_w] = variable_controller_column_widths(ui, flexible_w);
 
-    let max_height = (ui.available_height() - 64.0).max(40.0);
+    theme::paint_table_header_bg(
+        ui,
+        egui::Rect::from_x_y_ranges(table_x_range, table_top..=header_bottom),
+    );
+
+    let body_height = (ui.available_height() - header_h - 8.0).max(row_h);
     let table = TableBuilder::new(ui)
-        .id_salt("var_ctrl_table_v2")
-        .striped(true)
+        .id_salt("var_ctrl_table_v4")
+        .striped(false)
         .sense(egui::Sense::click_and_drag())
         .auto_shrink([false, false])
-        .max_scroll_height(max_height)
+        .min_scrolled_height(body_height)
+        .max_scroll_height(body_height)
         .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-        .column(Column::exact(name_w)) // Name
-        .column(Column::exact(value_w)) // Value
-        .column(Column::exact(VAR_CTRL_ARROW_W).resizable(false))
-        .column(Column::exact(input_w).resizable(false));
+        .column(Column::exact(name_w).resizable(false)) // Name
+        .column(Column::exact(value_w).resizable(false)); // Value
 
     table
-        .header(row_h, |mut header| {
+        .header(header_h, |mut header| {
             header.col(|ui| {
+                ui.add_space(8.0);
                 ui.strong("Name");
             });
             header.col(|ui| {
+                ui.add_space(8.0);
                 ui.strong("Value");
             });
-            header.col(|_| {});
-            header.col(|ui| {
-                ui.strong("Input");
-            });
         })
-        .body(|body| {
-            body.rows(row_h, num_rows, |mut row| {
+        .body(|mut body| {
+            let body_ctx = body.ui_mut().ctx().clone();
+            let body_painter = body.ui_mut().painter().clone();
+            body.rows(row_h, total_rows, |mut row| {
                 let i = row.index();
                 let bg_idx = (i % 2 == 1).then(|| body_painter.add(egui::Shape::Noop));
                 let is_picker_open =
@@ -1787,7 +1751,7 @@ pub fn show_variables(
                         toggle_picker = Some((i, name_resp.rect));
                     }
                     if is_picker_open {
-                        active_picker_anchor = Some((i, name_resp.rect));
+                        active_picker_anchor = Some(name_resp.rect);
                     }
 
                     let mut value_btn_resp = None;
@@ -1835,29 +1799,19 @@ pub fn show_variables(
                                 source: DragSource::VariableController { row: i },
                             },
                         );
-                    })
-                    .1;
-                let name_resp = if name_truncated {
-                    name_resp.on_hover_text(w.var_name.clone())
-                } else {
-                    name_resp
-                };
-                let value_resp = row
-                    .col(|ui| {
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(format_short_value(val))
-                                    .monospace()
-                                    .color(theme::TEXT_DEFAULT.gamma_multiply(row_alpha)),
-                            )
-                            .selectable(false),
+                    }
+
+                    // Drop target: the whole row.
+                    let row_resp = row.response();
+                    if let Some(bg_idx) = bg_idx {
+                        body_painter.set(
+                            bg_idx,
+                            egui::Shape::rect_filled(
+                                egui::Rect::from_x_y_ranges(table_x_range, row_resp.rect.y_range()),
+                                0.0,
+                                theme::BG_PANEL,
+                            ),
                         );
-                    })
-                    .1;
-                row.col(|ui| {
-                    let response = write_select_button(ui, w.write_selected, row_alpha);
-                    if response.clicked() {
-                        w.write_selected = !w.write_selected;
                     }
                     theme::paint_table_row_bottom(
                         &body_painter,
@@ -1894,8 +1848,15 @@ pub fn show_variables(
                             line_y,
                             egui::Stroke::new(2.0_f32, theme::DROP_TARGET_STROKE),
                         );
-                    })
-                    .1;
+                        if let Some(payload) = row_resp.dnd_release_payload::<VarDragPayload>() {
+                            let target_row = if insert_above { i } else { i + 1 };
+                            if let Some(from_row) = dragged_row {
+                                reorder = Some((from_row, target_row));
+                            } else {
+                                insert_at = Some((target_row, payload.names.clone()));
+                            }
+                        }
+                    }
 
                     // Right-click anywhere on the row -> Remove
                     let remove_menu = |ui: &mut egui::Ui| {
@@ -1910,7 +1871,7 @@ pub fn show_variables(
                     name_resp.context_menu(remove_menu);
                     value_resp.context_menu(remove_menu);
                 } else {
-                    // Empty row (either in between or trailing): Variable cell is clickable,
+                    // Empty row (either in between or trailing): Name cell is clickable,
                     // and the row accepts drops directly into row `i`.
                     let mut name_btn_resp = None;
                     let name_cell_resp = row
@@ -1931,7 +1892,7 @@ pub fn show_variables(
                         toggle_picker = Some((i, name_resp.rect));
                     }
                     if is_picker_open {
-                        active_picker_anchor = Some((i, name_resp.rect));
+                        active_picker_anchor = Some(name_resp.rect);
                     }
                     row.col(|ui| {
                         let _ = ui.allocate_exact_size(
@@ -1940,9 +1901,6 @@ pub fn show_variables(
                         );
                     });
                     let row_resp = row.response();
-                    if inspector.history_panel.open {
-                        visible_rows.push((i, row_resp.rect.y_range()));
-                    }
                     if let Some(bg_idx) = bg_idx {
                         body_painter.set(
                             bg_idx,
@@ -1979,34 +1937,24 @@ pub fn show_variables(
                             } else {
                                 insert_at = Some((i, payload.names.clone()));
                             }
-                        } else {
-                            // External drop: insert new vars, skip duplicates
-                            insert_at = Some((target_pos, payload.names.clone()));
                         }
                     }
                 }
-
-                // Right-click anywhere on the row -> Remove
-                let remove_menu = |ui: &mut egui::Ui| {
-                    if ui.button("Remove").clicked() {
-                        to_remove.set(Some(i));
-                        ui.close();
-                    }
-                };
-                name_resp.context_menu(remove_menu);
-                value_resp.context_menu(remove_menu);
-                write_resp.context_menu(remove_menu);
             });
         });
 
-    // Restore row hover highlight.
+    // Restore row hover highlight and item spacing.
     ui.visuals_mut().widgets.hovered.bg_fill = saved_hover_bg;
+    ui.spacing_mut().item_spacing = saved_item_spacing;
+    let table_bottom = ui.cursor().top();
+    let divider_bottom = (header_bottom + row_h * total_rows as f32).min(table_bottom);
+    theme::paint_table_header_bottom(ui, table_x_range, header_bottom);
     show_variable_controller_resize_handle(
         ui,
         table_left,
         table_top,
-        ui.cursor().top(),
-        spacing_x,
+        header_bottom,
+        divider_bottom,
         flexible_w,
         name_w,
     );
@@ -2073,45 +2021,38 @@ pub fn show_variables(
         inspector.active_write_popup = None;
         active_anchor = None;
         if toggle_var_picker(ui.ctx(), VarPickerOwner::VariableController, row_idx) {
-            active_picker_anchor = Some((row_idx, rect));
+            active_picker_anchor = Some(rect);
             focus_picker_filter = true;
         } else {
             active_picker_anchor = None;
         }
     }
 
-    if let Some((picker_row, anchor)) = active_picker_anchor {
-        let cell_occupied = inspector.watch_vars.iter().any(|w| w.row == picker_row);
-        match show_var_picker_popup(
+    if let Some(anchor) = active_picker_anchor {
+        if let Some((row_idx, picked_names)) = show_var_picker_popup(
             ui,
             &VarPickerOwner::VariableController,
             inspector,
             anchor,
             focus_picker_filter,
-            cell_occupied,
         ) {
-            Some(VarPickerAction::Pick { row_index, names }) => {
-                if apply_watch_pick(inspector, row_index, &names) {
-                    watch_changed = true;
-                }
-            }
-            Some(VarPickerAction::Clear { row_index }) => {
-                if let Some(pos) = inspector.watch_vars.iter().position(|w| w.row == row_index) {
-                    inspector.watch_vars.remove(pos);
-                    if inspector.active_write_popup == Some(row_index) {
-                        inspector.active_write_popup = None;
-                    }
-                    watch_changed = true;
-                }
+            if apply_watch_pick(inspector, row_idx, &picked_names) {
+                watch_changed = true;
             }
         }
     }
 
-    // Full-width "Write All" button
-    ui.add_space(ui.spacing().item_spacing.y);
-    let write_all_w = ui.available_width();
-    if theme::action_button_w(ui, "Write All", theme::SELECT_BG, true, write_all_w) {
-        to_write.extend(selected_write_values(&inspector.watch_vars));
+    let mut focus_popup_input = false;
+    if let Some((row_idx, rect)) = toggle_popup {
+        clear_var_picker(ui.ctx());
+        if inspector.active_write_popup == Some(row_idx) {
+            inspector.active_write_popup = None;
+            active_anchor = None;
+        } else {
+            inspector.active_write_popup = Some(row_idx);
+            active_anchor = Some(rect);
+            focus_popup_input = true;
+        }
     }
 
     if let Some(active_row) = inspector.active_write_popup {
@@ -2180,6 +2121,7 @@ pub fn show_variables(
     VariablesPanelOutput {
         to_write,
         watch_changed,
+        toggle_all_variables,
     }
 }
 
@@ -2190,19 +2132,43 @@ mod tests {
     use crate::variable::test_support::{param, param_of, read_only, system};
 
     #[test]
-    fn write_all_collects_only_selected_valid_inputs() {
-        let watches = vec![
-            WatchEntry {
-                var_name: "selected".into(),
-                descriptor_index: 2,
-                write_buf: "12.5".into(),
-                write_selected: true,
+    fn record_write_history_deduplicates_by_numeric_value_and_prepends() {
+        let mut history = Vec::new();
+        record_write_history(&mut history, "1", 1.0);
+        record_write_history(&mut history, "0", 0.0);
+        record_write_history(&mut history, "12.5", 12.5);
+        assert_eq!(history, vec!["12.5", "0", "1"]);
+
+        record_write_history(&mut history, " 1.0 ", 1.0);
+        assert_eq!(history, vec!["1.0", "12.5", "0"]);
+
+        record_write_history(&mut history, "-0", -0.0);
+        assert_eq!(history, vec!["-0", "1.0", "12.5"]);
+    }
+
+    #[test]
+    fn parse_finite_f64_rejects_non_finite_and_invalid_inputs() {
+        assert_eq!(parse_finite_f64(" 42.5 "), Some(42.5));
+        assert_eq!(parse_finite_f64("NaN"), None);
+        assert_eq!(parse_finite_f64("inf"), None);
+        assert_eq!(parse_finite_f64("abc"), None);
+        assert_eq!(parse_finite_f64(""), None);
+    }
+
+    fn click_events(pos: egui::Pos2) -> Vec<egui::Event> {
+        vec![
+            egui::Event::PointerMoved(pos),
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
             },
-            WatchEntry {
-                var_name: "unselected".into(),
-                descriptor_index: 3,
-                write_buf: "99".into(),
-                write_selected: false,
+            egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
             },
         ]
     }
@@ -2243,7 +2209,6 @@ mod tests {
         move |events: Vec<egui::Event>, inspector: &mut InspectorState| {
             time.set(time.get() + 0.25);
             let input = egui::RawInput {
-                time: Some(time.get()),
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::pos2(0.0, 0.0),
                     egui::vec2(900.0, 600.0),
@@ -2551,8 +2516,8 @@ mod tests {
         let (full, _) = run_frame(vec![], &mut inspector);
         let value_pos = find_text_center(&full, "3").expect("value button should be visible");
         assert!(find_text_center(&full, "Write All").is_none());
-        let all_vars_pos = find_text_center(&full, "Variable List")
-            .expect("Variable List button should appear in Variable Controller");
+        let all_vars_pos = find_text_center(&full, "All Variables")
+            .expect("All Variables button should appear in Variable Controller");
 
         // Click All Variables button -> signals toggle
         let (_, panel_out) = run_frame(click_events(all_vars_pos), &mut inspector);
@@ -2573,7 +2538,6 @@ mod tests {
         // Click history button "6" -> immediately sends write 6.0
         let (_, panel_out) = run_frame(click_events(hist_pos), &mut inspector);
         assert_eq!(panel_out.to_write, vec![(0, 6.0)]);
-        assert!(inspector.value_flashes.remove(&0).is_some());
 
         // Type new input and click checkmark button -> immediately sends write and records history
         inspector.watch_vars[0].write_buf = "12.5".into();
@@ -2581,61 +2545,8 @@ mod tests {
         let check_pos = find_text_center(&full, ICON_CHECK).expect("check button should appear");
         let (_, panel_out) = run_frame(click_events(check_pos), &mut inspector);
         assert_eq!(panel_out.to_write, vec![(0, 12.5)]);
-        assert!(inspector.value_flashes.contains_key(&0));
-        assert_eq!(
-            inspector.state_history.column(0).unwrap()["ctrlModeCmd"],
-            "12.5"
-        );
-        assert_eq!(
-            inspector.state_history.column(1).unwrap()["ctrlModeCmd"],
-            "6"
-        );
         assert_eq!(inspector.watch_vars[0].write_history, vec!["12.5", "6"]);
         assert!(inspector.watch_vars[0].write_buf.is_empty());
-
-        // Click non-first history button "6" -> blue highlight while pressed, no lingering highlight after reorder
-        let (full, _) = run_frame(vec![], &mut inspector);
-        let hist_pos = find_text_center(&full, "6").expect("history button 6 should appear");
-        let rect_fill_at = |out: &egui::FullOutput, pos: egui::Pos2| {
-            out.shapes.iter().rev().find_map(|s| match &s.shape {
-                egui::Shape::Rect(r) if r.rect.contains(pos) => Some(r.fill),
-                _ => None,
-            })
-        };
-        let (pressed_out, _) = run_frame(
-            vec![
-                egui::Event::PointerMoved(hist_pos),
-                egui::Event::PointerButton {
-                    pos: hist_pos,
-                    button: egui::PointerButton::Primary,
-                    pressed: true,
-                    modifiers: egui::Modifiers::NONE,
-                },
-            ],
-            &mut inspector,
-        );
-        assert_eq!(rect_fill_at(&pressed_out, hist_pos), Some(theme::SELECT_BG));
-        let (_, panel_out) = run_frame(
-            vec![egui::Event::PointerButton {
-                pos: hist_pos,
-                button: egui::PointerButton::Primary,
-                pressed: false,
-                modifiers: egui::Modifiers::NONE,
-            }],
-            &mut inspector,
-        );
-        assert_eq!(panel_out.to_write, vec![(0, 6.0)]);
-        assert_eq!(inspector.watch_vars[0].write_history, vec!["6", "12.5"]);
-        let (after_out, _) = run_frame(vec![], &mut inspector);
-        assert_eq!(rect_fill_at(&after_out, hist_pos), Some(theme::WIDGET_BG));
-
-        // Re-entering a numerically equivalent value promotes it to the front without duplicates
-        inspector.watch_vars[0].write_buf = "12.50".into();
-        let (full, _) = run_frame(vec![], &mut inspector);
-        let check_pos = find_text_center(&full, ICON_CHECK).expect("check button should appear");
-        let (_, panel_out) = run_frame(click_events(check_pos), &mut inspector);
-        assert_eq!(panel_out.to_write, vec![(0, 12.5)]);
-        assert_eq!(inspector.watch_vars[0].write_history, vec!["12.50", "6"]);
 
         // Click Clear History -> empties history
         let (full, _) = run_frame(vec![], &mut inspector);
@@ -2655,13 +2566,34 @@ mod tests {
         let mut inspector = InspectorState::default();
         inspector.set_descriptors(["speed", "uvw.u", "uvw.v", "uvw.w"].map(param).to_vec());
 
-        let run_frame = panel_runner(&ctx);
+        let run_frame = |events: Vec<egui::Event>, inspector: &mut InspectorState| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::pos2(0.0, 0.0),
+                    egui::vec2(900.0, 600.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let mut out = None;
+            let mut full = ctx.run_ui(input, |ui| {
+                egui::Panel::left("project_panel")
+                    .exact_size(310.0)
+                    .show(ui, |ui| {
+                        out = Some(show_variables(
+                            ui, inspector, true, false, &mut false, &mut None,
+                        ));
+                    });
+            });
+            full.textures_delta.clear();
+            (full, out.unwrap())
+        };
 
-        // Initial frames: 0 populated rows + trailing empty rows
+        // Initial frames: 0 populated rows + 3 empty rows
         let _ = run_frame(vec![], &mut inspector);
         let (full, _) = run_frame(vec![], &mut inspector);
-        let name_hdr = find_text_center(&full, "Variable").expect("Variable header");
-        // Single-click first empty row right below the Variable header opens picker
+        let name_hdr = find_text_center(&full, "Name").expect("Name header");
+        // Click first empty row right below the Name header
         let empty_row_0 = egui::pos2(name_hdr.x, name_hdr.y + 24.0);
         let (_, _) = run_frame(click_events(empty_row_0), &mut inspector);
         let (full, _) = run_frame(vec![], &mut inspector);
@@ -2697,152 +2629,8 @@ mod tests {
             vec![(0, "speed"), (4, "uvw.u"), (5, "uvw.v"), (6, "uvw.w")]
         );
 
-        // Picking an already-watched variable ("speed") into another row is ignored.
-        assert!(!apply_watch_pick(&mut inspector, 2, &["speed".into()]));
-        assert_eq!(
-            inspector
-                .watch_vars
-                .iter()
-                .map(|w| (w.row, w.var_name.as_str()))
-                .collect::<Vec<_>>(),
-            vec![(0, "speed"), (4, "uvw.u"), (5, "uvw.v"), (6, "uvw.w")]
-        );
-
-        // Open picker on populated row 0 ("speed"), type a filter,
-        // clear it with the circular X, then clear the cell with the red trash button.
-        let _ = run_frame(vec![], &mut inspector);
-        let (_, _) = run_frame(click_events(empty_row_0), &mut inspector);
-        let (full, _) = run_frame(vec![egui::Event::Text("uvw".into())], &mut inspector);
-        let cur_filter = ctx
-            .data(|d| d.get_temp::<ActiveVarPicker>(active_var_picker_id()))
-            .map(|p| p.filter)
-            .unwrap_or_default();
-        assert_eq!(
-            cur_filter, "uvw",
-            "search input should be focused and receive text"
-        );
-        // Filter hides "speed" from picker list while keeping "uvw".
-        assert!(find_text_center(&full, "uvw").is_some());
-        let circles: Vec<_> = full
-            .shapes
-            .iter()
-            .filter_map(|s| match &s.shape {
-                egui::Shape::Circle(c) => Some((c.center, c.radius, c.fill)),
-                _ => None,
-            })
-            .collect();
-        let clear_circle_pos = circles
-            .iter()
-            .find_map(|&(center, _, fill)| (fill == theme::TEXT_DEFAULT).then_some(center))
-            .unwrap_or_else(|| panic!("no bright circular X button; circles={circles:?}"));
-        let _ = run_frame(click_events(clear_circle_pos), &mut inspector);
-        let (full, _) = run_frame(vec![], &mut inspector);
-        // After clicking circular X, filter is cleared (circle turns muted grey) and popup stays open.
-        assert!(is_var_picker_open(
-            &ctx,
-            &VarPickerOwner::VariableController,
-            0
-        ));
-        let filter_after_clear = ctx
-            .data(|d| d.get_temp::<ActiveVarPicker>(active_var_picker_id()))
-            .map(|p| p.filter)
-            .unwrap_or_default();
-        assert!(filter_after_clear.is_empty());
-        assert!(
-            full.shapes
-                .iter()
-                .any(|s| matches!(&s.shape, egui::Shape::Circle(c) if c.fill == theme::WIDGET_BG)),
-            "circular X button should turn grey when search filter is empty"
-        );
-        assert!(find_text_center(&full, "uvw").is_some());
-
-        let trash_btn = find_text_center(&full, ICON_TRASH).expect("trash button in picker");
-        assert!(
-            full.shapes.iter().any(|s| matches!(
-                &s.shape,
-                egui::Shape::Rect(r) if r.fill == theme::RED && r.rect.contains(trash_btn)
-            )),
-            "trash button should have red background when cell is occupied"
-        );
-        let (_, panel_out) = run_frame(click_events(trash_btn), &mut inspector);
-        assert!(panel_out.watch_changed);
-        assert!(!is_var_picker_open(
-            &ctx,
-            &VarPickerOwner::VariableController,
-            0
-        ));
-        assert_eq!(
-            inspector
-                .watch_vars
-                .iter()
-                .map(|w| (w.row, w.var_name.as_str()))
-                .collect::<Vec<_>>(),
-            vec![(4, "uvw.u"), (5, "uvw.v"), (6, "uvw.w")]
-        );
-    }
-
-    #[test]
-    fn name_cell_picker_delete_key_clears_occupied_cell() {
-        let ctx = egui::Context::default();
-        let mut inspector = InspectorState::default();
-        let vars = vec![param("alpha"), param("beta")];
-        inspector.set_descriptors(vars);
-        apply_watch_pick(&mut inspector, 0, &["alpha".into()]);
-        apply_watch_pick(&mut inspector, 2, &["beta".into()]);
-
-        let key_press = |key| {
-            vec![egui::Event::Key {
-                key,
-                physical_key: None,
-                pressed: true,
-                repeat: false,
-                modifiers: egui::Modifiers::NONE,
-            }]
-        };
-
-        let run_frame = panel_runner(&ctx);
-        let _ = run_frame(vec![], &mut inspector);
-        let (full, _) = run_frame(vec![], &mut inspector);
-        let alpha_pos = find_text_center(&full, "alpha").expect("alpha cell");
-
-        // Open picker on row 0 ("alpha") and press Delete -> clears row 0 and closes picker.
-        let _ = run_frame(click_events(alpha_pos), &mut inspector);
-        assert!(is_var_picker_open(
-            &ctx,
-            &VarPickerOwner::VariableController,
-            0
-        ));
-        let (_, panel_out) = run_frame(key_press(egui::Key::Delete), &mut inspector);
-        assert!(panel_out.watch_changed);
-        assert!(!is_var_picker_open(
-            &ctx,
-            &VarPickerOwner::VariableController,
-            0
-        ));
-        assert_eq!(
-            inspector
-                .watch_vars
-                .iter()
-                .map(|w| (w.row, w.var_name.as_str()))
-                .collect::<Vec<_>>(),
-            vec![(2, "beta")]
-        );
-
-        // Open picker on now-empty row 0 and press Delete -> closes picker, other rows untouched.
-        let _ = run_frame(vec![], &mut inspector);
-        let _ = run_frame(click_events(alpha_pos), &mut inspector);
-        assert!(is_var_picker_open(
-            &ctx,
-            &VarPickerOwner::VariableController,
-            0
-        ));
-        let (_, panel_out) = run_frame(key_press(egui::Key::Delete), &mut inspector);
-        assert!(!panel_out.watch_changed);
-        assert!(!is_var_picker_open(
-            &ctx,
-            &VarPickerOwner::VariableController,
-            0
-        ));
+        // Picking an already-watched variable ("speed") into another row (row 2) is allowed.
+        assert!(apply_watch_pick(&mut inspector, 2, &["speed".into()]));
         assert_eq!(
             inspector
                 .watch_vars
@@ -3362,8 +3150,5 @@ mod tests {
             selection,
             crate::wave::selection::Selection::Series(df_id, 0)
         );
-        assert!(collect_dangling_vars(&inspector, &tree).is_empty());
-
-        assert_eq!(selected_write_values(&watches), vec![(2, 12.5)]);
     }
 }

@@ -140,6 +140,7 @@ pub(crate) fn write_toml_atomic<T: Serialize>(path: &Path, value: &T) -> anyhow:
 pub(crate) struct WorkspaceState {
     pub acquisition: AcquisitionSettings,
     pub wave_control: WaveControlSettings,
+    /// Variable Controller entries.
     pub watch: Vec<WatchRef>,
     pub pinned: Vec<WatchRef>,
     pub layout: LayoutState,
@@ -156,28 +157,15 @@ pub(crate) struct ScriptWorkspace {
     pub data_dir: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// A variable reference by name; addresses always come from the catalog.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub(crate) struct WatchRef {
     pub var_name: String,
-    #[serde(skip_serializing_if = "String::is_empty")]
-    pub write_buf: String,
-    #[serde(skip_serializing_if = "is_false")]
-    pub write_selected: bool,
-}
-
-impl Default for WatchRef {
-    fn default() -> Self {
-        Self {
-            var_name: String::new(),
-            write_buf: String::new(),
-            write_selected: false,
-        }
-    }
-}
-
-fn is_false(value: &bool) -> bool {
-    !*value
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub row: Option<usize>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub write_history: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

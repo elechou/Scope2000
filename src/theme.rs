@@ -57,6 +57,14 @@ pub const LOAD_HEADROOM: Color32 = Color32::from_rgb(38, 43, 46);
 /// Structure / borders.
 pub const SEPARATOR: Color32 = Color32::from_rgb(45, 50, 54);
 
+/// Table tokens (aligned with Rerun's dark Dataframe table).
+pub const TABLE_HEADER_BG: Color32 = BG_PANEL;
+pub const TABLE_HEADER_STROKE: Color32 = SEPARATOR;
+pub const TABLE_CELL_STROKE: Color32 = Color32::from_rgb(33, 38, 41);
+pub const TABLE_RESIZE_HOVER_STROKE: Color32 = Color32::from_rgb(69, 78, 82);
+pub const TABLE_RESIZE_ACTIVE_STROKE: Color32 = Color32::from_rgb(104, 114, 119);
+pub const TABLE_SEPARATOR_OFFSET: f32 = 0.5;
+
 // ---- Theme application ----
 
 // ---- Icon URIs (embedded SVGs) ----
@@ -334,9 +342,9 @@ pub fn apply_theme(ctx: &egui::Context) {
     ctx.set_global_style(style);
 }
 
-/// 2x faster than egui's default `animation_time` (0.1s). Used only where
-/// we pre-tick an animation to override the global rate for a specific id.
-pub const FAST_ANIMATION_TIME: f32 = 0.05;
+/// Slide duration for collapsible dock panels (75ms; 1.5x the original 50ms rate).
+/// Used only where we pre-tick a panel animation to override egui's global rate.
+pub const PANEL_ANIMATION_TIME: f32 = 0.075;
 const SIDE_PANEL_INNER_MARGIN_X: i8 = 8;
 const SIDE_PANEL_INNER_MARGIN_Y: i8 = 0;
 const SECTION_HEADER_HEIGHT: f32 = 24.0;
@@ -389,18 +397,20 @@ pub fn section_header_colored(ui: &mut egui::Ui, title: &str, fill: Color32) -> 
 
     if ui.is_rect_visible(rect) {
         let paint_rect = section_header_paint_rect(ui, rect);
-        let mut painter = ui.painter().clone();
-        painter.set_clip_rect(paint_rect);
-        painter.rect_filled(paint_rect, 0.0, fill);
-        let luminance =
-            (u32::from(fill.r()) * 299 + u32::from(fill.g()) * 587 + u32::from(fill.b()) * 114)
-                / 1000;
-        let text_color = if luminance >= 160 {
-            Color32::BLACK
-        } else {
-            TEXT_STRONG
-        };
-        paint_section_header_title(ui, &painter, paint_rect, title, text_color, false);
+        let clip_rect = ui.clip_rect().intersect(paint_rect);
+        if clip_rect.is_positive() {
+            let painter = ui.painter().with_clip_rect(clip_rect);
+            painter.rect_filled(paint_rect, 0.0, fill);
+            let luminance =
+                (u32::from(fill.r()) * 299 + u32::from(fill.g()) * 587 + u32::from(fill.b()) * 114)
+                    / 1000;
+            let text_color = if luminance >= 160 {
+                Color32::BLACK
+            } else {
+                TEXT_STRONG
+            };
+            paint_section_header_title(ui, &painter, paint_rect, title, text_color, false);
+        }
     }
 
     response
@@ -522,15 +532,24 @@ pub fn system_section_header(
     let (rect, response) = allocate_section_header(ui);
     if ui.is_rect_visible(rect) {
         let paint_rect = section_header_paint_rect(ui, rect);
-        let phase = ui.input(|input| input.time as f32) * SYSTEM_HEADER_STRIPE_SPEED;
-        ui.ctx().request_repaint_after(Duration::from_millis(16));
+        let clip_rect = ui.clip_rect().intersect(paint_rect);
+        if clip_rect.is_positive() {
+            let phase = ui.input(|input| input.time as f32) * SYSTEM_HEADER_STRIPE_SPEED;
+            ui.ctx().request_repaint_after(Duration::from_millis(16));
+
+            if gpu_ready {
+                paint_system_header_gpu(ui, paint_rect, clip_rect, phase, accent);
+            } else {
+                let painter = ui.painter().with_clip_rect(clip_rect);
+                paint_system_header_cpu(&painter, paint_rect, phase, accent);
+            }
 
         if gpu_ready {
-            paint_system_header_gpu(ui, paint_rect, phase, accent);
+            paint_running_header_gpu(ui, paint_rect, phase);
         } else {
             let mut painter = ui.painter().clone();
             painter.set_clip_rect(paint_rect);
-            paint_system_header_cpu(&painter, paint_rect, phase, accent);
+            paint_running_header_cpu(&painter, paint_rect, phase);
         }
 
         let mut painter = ui.painter().clone();
@@ -573,17 +592,25 @@ fn paint_section_header_title(
     painter.text(pos, egui::Align2::LEFT_CENTER, title, font_id, color);
 }
 
-fn paint_system_header_gpu(ui: &egui::Ui, rect: egui::Rect, phase: f32, accent: Color32) {
-    ui.painter().add(egui_wgpu::Callback::new_paint_callback(
-        rect,
-        SystemHeaderPaintCallback {
-            width: rect.width(),
-            height: rect.height(),
-            phase,
-            pixels_per_point: ui.ctx().pixels_per_point(),
-            accent,
-        },
-    ));
+fn paint_system_header_gpu(
+    ui: &egui::Ui,
+    rect: egui::Rect,
+    clip_rect: egui::Rect,
+    phase: f32,
+    accent: Color32,
+) {
+    ui.painter()
+        .with_clip_rect(clip_rect)
+        .add(egui_wgpu::Callback::new_paint_callback(
+            rect,
+            SystemHeaderPaintCallback {
+                width: rect.width(),
+                height: rect.height(),
+                phase,
+                pixels_per_point: ui.ctx().pixels_per_point(),
+                accent,
+            },
+        ));
 }
 
 fn paint_system_header_cpu(painter: &egui::Painter, rect: egui::Rect, phase: f32, accent: Color32) {
@@ -932,6 +959,71 @@ pub fn collapsing_arrow_icon(ui: &mut egui::Ui, openness: f32, response: &egui::
     );
 }
 
+/// Paint a Rerun-style table header background fill.
+pub fn paint_table_header_bg(ui: &egui::Ui, rect: egui::Rect) {
+    ui.painter().rect_filled(rect, 0.0, TABLE_HEADER_BG);
+}
+
+/// Paint the Rerun-style bottom separator line of a table header.
+pub fn paint_table_header_bottom(ui: &egui::Ui, x_range: egui::Rangef, bottom_y: f32) {
+    let y = bottom_y.round() - TABLE_SEPARATOR_OFFSET;
+    ui.painter()
+        .hline(x_range, y, Stroke::new(1.0_f32, TABLE_HEADER_STROKE));
+}
+
+/// Paint the Rerun-style bottom separator line of a table body row.
+pub fn paint_table_row_bottom(painter: &egui::Painter, x_range: egui::Rangef, bottom_y: f32) {
+    let y = bottom_y.round() - TABLE_SEPARATOR_OFFSET;
+    painter.hline(x_range, y, Stroke::new(1.0_f32, TABLE_CELL_STROKE));
+}
+
+/// Stroke for a Rerun-style table column divider on interactive hover/drag,
+/// or `None` at rest (where header and body use their respective static tones).
+pub fn table_column_interaction_stroke(hovered: bool, dragged: bool) -> Option<Stroke> {
+    if dragged {
+        Some(Stroke::new(1.0_f32, TABLE_RESIZE_ACTIVE_STROKE))
+    } else if hovered {
+        Some(Stroke::new(1.0_f32, TABLE_RESIZE_HOVER_STROKE))
+    } else {
+        None
+    }
+}
+
+/// Paint a Rerun-style persistent vertical column divider:
+/// - At rest: `TABLE_HEADER_STROKE` in the header band, `TABLE_CELL_STROKE` in the body band.
+/// - Hovered / dragged: highlights cleanly across the full table height.
+pub fn paint_table_column_divider(
+    ui: &egui::Ui,
+    x: f32,
+    table_top: f32,
+    header_bottom: f32,
+    table_bottom: f32,
+    hovered: bool,
+    dragged: bool,
+) {
+    let x = x.round() - TABLE_SEPARATOR_OFFSET;
+    let painter = ui.painter();
+    if let Some(stroke) = table_column_interaction_stroke(hovered, dragged) {
+        painter.vline(x, table_top..=table_bottom, stroke);
+    } else {
+        let split_y = header_bottom.clamp(table_top, table_bottom);
+        if split_y > table_top {
+            painter.vline(
+                x,
+                table_top..=split_y,
+                Stroke::new(1.0_f32, TABLE_HEADER_STROKE),
+            );
+        }
+        if table_bottom > split_y {
+            painter.vline(
+                x,
+                split_y..=table_bottom,
+                Stroke::new(1.0_f32, TABLE_CELL_STROKE),
+            );
+        }
+    }
+}
+
 /// Large bold title for modal / popup headers (replaces native title bars).
 pub fn modal_title(ui: &mut egui::Ui, title: &str) {
     ui.label(egui::RichText::new(title).strong().size(16.0));
@@ -1067,5 +1159,18 @@ mod tests {
             output.textures_delta.clear();
         }
         assert!(stored);
+    }
+
+    #[test]
+    fn table_column_interaction_stroke_highlights_on_hover_and_drag() {
+        assert_eq!(table_column_interaction_stroke(false, false), None);
+        assert_eq!(
+            table_column_interaction_stroke(true, false),
+            Some(Stroke::new(1.0_f32, TABLE_RESIZE_HOVER_STROKE))
+        );
+        assert_eq!(
+            table_column_interaction_stroke(false, true),
+            Some(Stroke::new(1.0_f32, TABLE_RESIZE_ACTIVE_STROKE))
+        );
     }
 }

@@ -43,12 +43,17 @@ impl DescriptorEntry {
     }
 }
 
+/// One Variable Controller row.
 #[derive(Debug, Clone)]
 pub struct WatchEntry {
     pub var_name: String,
-    pub descriptor_index: usize,
+    /// Index into `InspectorState::descriptors`, or `None` while the variable
+    /// is missing from the enumerated catalog (dangling).
+    pub descriptor_index: Option<usize>,
+    /// Display row (the table allows empty rows in between).
+    pub row: usize,
     pub write_buf: String,
-    pub write_selected: bool,
+    pub write_history: Vec<String>,
 }
 
 #[derive(Default)]
@@ -57,6 +62,7 @@ pub struct InspectorState {
     pub system_entries: Vec<DescriptorEntry>,
     pub descriptors: Vec<VarDescriptor>,
     pub pinned: Vec<usize>,
+    /// Variable Controller entries, sorted by row.
     pub watch_vars: Vec<WatchEntry>,
     pub values: Vec<Option<f64>>,
 }
@@ -67,17 +73,6 @@ impl InspectorState {
             .pinned
             .iter()
             .filter_map(|&index| self.descriptors.get(index).map(|d| d.name.clone()))
-            .collect();
-        let watch_names: Vec<(String, String, bool)> = self
-            .watch_vars
-            .iter()
-            .map(|watch| {
-                (
-                    watch.var_name.clone(),
-                    watch.write_buf.clone(),
-                    watch.write_selected,
-                )
-            })
             .collect();
 
         self.entries = build_descriptor_tree_filtered(&descriptors, VarDescriptor::is_user);
@@ -120,9 +115,24 @@ impl InspectorState {
     }
 
     pub fn descriptor_by_name(&self, name: &str) -> Option<&VarDescriptor> {
+        self.descriptors.get(self.index_by_name(name)?)
+    }
+
+    pub fn has_variable(&self, name: &str) -> bool {
+        self.descriptor_indices.contains_key(name)
+    }
+
+    /// The last value read from the device, or `None` if it was never read.
+    pub fn measured(&self, index: usize) -> Option<f64> {
+        self.values.get(index).copied().flatten()
+    }
+
+    /// Whether the variable accepts parameter writes. Everything else is
+    /// observable only.
+    pub fn is_writable_index(&self, index: usize) -> bool {
         self.descriptors
-            .iter()
-            .find(|descriptor| descriptor.name == name)
+            .get(index)
+            .is_some_and(VarDescriptor::is_parameter)
     }
 
     pub fn is_system_variable_index(&self, index: usize) -> bool {
@@ -138,7 +148,7 @@ impl InspectorState {
 
     pub fn value_by_name(&self, name: &str) -> Option<f64> {
         self.index_by_name(name)
-            .and_then(|index| self.values.get(index).copied().flatten())
+            .and_then(|index| self.measured(index))
     }
 
     pub fn update_values(&mut self, indexes: &[usize], values: Vec<u32>) {
@@ -631,9 +641,10 @@ mod tests {
         state.pinned = vec![0, 1];
         state.watch_vars.push(WatchEntry {
             var_name: "b".to_owned(),
-            descriptor_index: 1,
+            descriptor_index: Some(1),
+            row: 4,
             write_buf: "1.0".to_owned(),
-            write_selected: true,
+            write_history: vec!["2".to_owned()],
         });
         state.set_descriptors(vec![descriptor("a")]);
         assert_eq!(state.pinned, vec![0]);

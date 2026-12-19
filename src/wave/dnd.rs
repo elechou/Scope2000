@@ -46,7 +46,7 @@ impl DragSource {
     pub fn surface(self) -> DragSurface {
         match self {
             Self::VariableMap | Self::DataframeRow { .. } => DragSurface::VariableMap,
-            Self::VariableController => DragSurface::VariableController,
+            Self::VariableController { .. } => DragSurface::VariableController,
             Self::WaveLayout { .. } => DragSurface::WaveLayout,
         }
     }
@@ -64,7 +64,7 @@ pub fn action_for_target(source: &DragSource, target: DragSurface) -> DropAction
     }
 
     match (source, target) {
-        (DragSource::VariableController, DragSurface::VariableController)
+        (DragSource::VariableController { .. }, DragSurface::VariableController)
         | (DragSource::WaveLayout { .. }, DragSurface::WaveLayout) => DropAction::Move,
         (DragSource::VariableMap, DragSurface::VariableMap) => DropAction::Add,
         _ => DropAction::Add,
