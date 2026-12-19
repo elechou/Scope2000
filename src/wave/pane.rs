@@ -348,6 +348,13 @@ impl ViewPane {
         self.series.push(SeriesConfig::new(var_name, color));
     }
 
+    /// Reassign default palette colors to all series in their current order.
+    pub fn reset_series_colors(&mut self) {
+        for (i, s) in self.series.iter_mut().enumerate() {
+            s.color = default_color(i);
+        }
+    }
+
     /// Update the Dataframe column-pair count, folding any overflow-column
     /// entries into the last remaining column so no variables are lost.
     pub fn set_dataframe_column_count(&mut self, count: usize) {

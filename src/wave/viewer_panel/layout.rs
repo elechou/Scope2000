@@ -469,6 +469,7 @@ fn show_pane_selection(
             let mut remove = None;
             let mut select = None;
             let mut color_change: Option<(usize, egui::Color32)> = None;
+            let mut reset_colors = false;
             for (i, s) in series.iter().enumerate() {
                 let is_selected = matches!(
                     &*vp.selection,
@@ -601,6 +602,19 @@ fn show_pane_selection(
                     }
                 }
             }
+            ui.add_space(6.0);
+            if theme::action_button_response_w(
+                ui,
+                "Reset Series Colors",
+                theme::WIDGET_BG,
+                true,
+                ui.available_width(),
+            )
+            .on_hover_text("Reassign default palette colors to all series in order")
+            .clicked()
+            {
+                reset_colors = true;
+            }
             if let Some(egui_tiles::Tile::Pane(p)) = vp.tree.tiles.get_mut(tile_id) {
                 if let Some(i) = toggle
                     && let Some(s) = p.series.get_mut(i)
@@ -622,6 +636,9 @@ fn show_pane_selection(
                     ) {
                         *vp.selection = Selection::Pane(tile_id);
                     }
+                }
+                if reset_colors {
+                    p.reset_series_colors();
                 }
             }
             if let Some(i) = select {
