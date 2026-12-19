@@ -243,55 +243,55 @@ fn show_pane_selection(
                         .unwrap_or(DATAFRAME_DEFAULT_FIXED_DECIMALS)
                 })
                 .min(DATAFRAME_MAX_FLOAT_DECIMALS);
-            let mut is_natural = props.dataframe.float_decimals.is_none();
+            let mut use_fixed_decimals = props.dataframe.float_decimals.is_some();
 
             egui::Grid::new("dataframe_decimals_grid")
                 .num_columns(2)
                 .spacing([8.0, 2.0])
                 .show(ui, |ui| {
-                    prop_label(ui, "Natural");
-                    ui.checkbox(&mut is_natural, "").on_hover_text(
-                        "Display floating-point values with natural significant digits",
-                    );
-                    ui.end_row();
-
                     prop_label(ui, "Scientific");
                     ui.checkbox(&mut props.dataframe.float_scientific, "")
                         .on_hover_text("Display floating-point values in scientific notation");
                     ui.end_row();
 
                     prop_label(ui, "Decimals");
-                    ui.add_enabled_ui(!is_natural, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 4.0;
-                            if ui
-                                .add_enabled(decimals > 0, egui::Button::new("-"))
-                                .clicked()
-                            {
-                                decimals -= 1;
-                            }
-                            ui.add(
-                                egui::DragValue::new(&mut decimals)
-                                    .range(0..=DATAFRAME_MAX_FLOAT_DECIMALS)
-                                    .speed(0.1),
-                            );
-                            if ui
-                                .add_enabled(
-                                    decimals < DATAFRAME_MAX_FLOAT_DECIMALS,
-                                    egui::Button::new("+"),
-                                )
-                                .clicked()
-                            {
-                                decimals += 1;
-                            }
-                        });
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        ui.checkbox(&mut use_fixed_decimals, "").on_hover_text(
+                            "Round floating-point values to a fixed number of decimal places (unchecked = natural)",
+                        );
+                        ui.add_space(2.0);
+                        if ui
+                            .add_enabled(
+                                use_fixed_decimals && decimals > 0,
+                                egui::Button::new("-"),
+                            )
+                            .clicked()
+                        {
+                            decimals -= 1;
+                        }
+                        ui.add_enabled(
+                            use_fixed_decimals,
+                            egui::DragValue::new(&mut decimals)
+                                .range(0..=DATAFRAME_MAX_FLOAT_DECIMALS)
+                                .speed(0.1),
+                        );
+                        if ui
+                            .add_enabled(
+                                use_fixed_decimals && decimals < DATAFRAME_MAX_FLOAT_DECIMALS,
+                                egui::Button::new("+"),
+                            )
+                            .clicked()
+                        {
+                            decimals += 1;
+                        }
                     });
                     ui.end_row();
                 });
 
             ui.ctx()
                 .data_mut(|d| d.insert_temp(last_decimals_id, decimals));
-            props.dataframe.float_decimals = if is_natural { None } else { Some(decimals) };
+            props.dataframe.float_decimals = use_fixed_decimals.then_some(decimals);
         });
 
         section_heading(ui, "Refresh");
@@ -397,7 +397,7 @@ fn show_pane_selection(
         ui.add_space(4.0);
         if theme::action_button_response_w(
             ui,
-            "Add from Text",
+            "Add Variables from Text",
             theme::WIDGET_BG,
             can_edit_variable_refs,
             ui.available_width(),
@@ -967,7 +967,7 @@ mod tests {
         };
         let button_pos = |out: &egui::FullOutput| {
             out.shapes.iter().find_map(|s| match &s.shape {
-                egui::Shape::Text(t) if t.galley.text() == "Add from Text" => {
+                egui::Shape::Text(t) if t.galley.text() == "Add Variables from Text" => {
                     Some(t.visual_bounding_rect().center())
                 }
                 _ => None,
@@ -983,7 +983,7 @@ mod tests {
         selection = Selection::Pane(table);
         run_frame(vec![], &mut selection, &mut text_import_request);
         let out = run_frame(vec![], &mut selection, &mut text_import_request);
-        let pos = button_pos(&out).expect("Add from Text button");
+        let pos = button_pos(&out).expect("Add Variables from Text button");
         let button = |pressed| Event::PointerButton {
             pos,
             button: egui::PointerButton::Primary,
@@ -1241,27 +1241,33 @@ mod tests {
         run_frame(vec![], &mut tree);
         let out = run_frame(vec![], &mut tree);
 
-        // Standalone sections exist.
+        // Standalone sections exist, and Natural is no longer shown (unchecked = natural/raw).
         let _ = find_text_rect(&out, "Number format");
         let _ = find_text_rect(&out, "Auto arrange");
-
-        // Uncheck Natural (checkbox sits right of the "Natural" label).
-        let natural_rect = find_text_rect(&out, "Natural");
-        let natural_cb_pos = pos2(
-            natural_rect.left() + PROP_LABEL_WIDTH + 16.0,
-            natural_rect.center().y,
+        assert!(
+            !out.shapes
+                .iter()
+                .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "Natural"))
         );
-        run_frame(click(natural_cb_pos), &mut tree);
-        let out = run_frame(vec![], &mut tree);
 
         let pane_decimals = |tree: &egui_tiles::Tree<ViewPane>| match tree.tiles.get(tile_id) {
             Some(egui_tiles::Tile::Pane(p)) => p.properties.dataframe.float_decimals,
             _ => panic!("pane missing"),
         };
-        assert_eq!(pane_decimals(&tree), Some(DATAFRAME_DEFAULT_FIXED_DECIMALS));
+        let pane_scientific = |tree: &egui_tiles::Tree<ViewPane>| match tree.tiles.get(tile_id) {
+            Some(egui_tiles::Tile::Pane(p)) => p.properties.dataframe.float_scientific,
+            _ => panic!("pane missing"),
+        };
 
-        // Click '+' on the Decimals row (second '+' button in the panel; first is Columns).
+        // Both Scientific and Decimals default to unchecked (natural/raw display).
+        assert_eq!(pane_decimals(&tree), None);
+        assert!(!pane_scientific(&tree));
+
         let decimals_rect = find_text_rect(&out, "Decimals");
+        let decimals_cb_pos = pos2(
+            decimals_rect.left() + PROP_LABEL_WIDTH + 16.0,
+            decimals_rect.center().y,
+        );
         let plus_pos = out
             .shapes
             .iter()
@@ -1293,6 +1299,15 @@ mod tests {
             })
             .expect("Decimals - button");
 
+        // While Decimals is unchecked, clicking '+' leaves float_decimals as None.
+        run_frame(click(plus_pos), &mut tree);
+        assert_eq!(pane_decimals(&tree), None);
+
+        // Check Decimals -> enables fixed decimal rounding with default precision.
+        run_frame(click(decimals_cb_pos), &mut tree);
+        let out = run_frame(vec![], &mut tree);
+        assert_eq!(pane_decimals(&tree), Some(DATAFRAME_DEFAULT_FIXED_DECIMALS));
+
         run_frame(click(plus_pos), &mut tree);
         assert_eq!(
             pane_decimals(&tree),
@@ -1301,8 +1316,8 @@ mod tests {
         run_frame(click(minus_pos), &mut tree);
         assert_eq!(pane_decimals(&tree), Some(DATAFRAME_DEFAULT_FIXED_DECIMALS));
 
-        // Re-check Natural -> float_decimals returns to None.
-        run_frame(click(natural_cb_pos), &mut tree);
+        // Uncheck Decimals -> float_decimals returns to None (natural/raw).
+        run_frame(click(decimals_cb_pos), &mut tree);
         assert_eq!(pane_decimals(&tree), None);
 
         // Toggle Scientific checkbox in Number format.
@@ -1312,10 +1327,7 @@ mod tests {
             sci_rect.center().y,
         );
         run_frame(click(sci_cb_pos), &mut tree);
-        match tree.tiles.get(tile_id) {
-            Some(egui_tiles::Tile::Pane(p)) => assert!(p.properties.dataframe.float_scientific),
-            _ => panic!("pane missing"),
-        }
+        assert!(pane_scientific(&tree));
 
         // Both Auto arrange checkboxes default to checked; clicking Auto Arrange applies them.
         let keep_pos = find_text_rect(&out, "Keep structs together").center();
