@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 
@@ -6,9 +7,118 @@ use eframe::egui;
 use crate::app::ScopeApp;
 use crate::console::LogLevel;
 use crate::theme;
-use crate::wave::csv::{CsvSnapshot, OverwritePending, write_csv_file};
+use crate::variable::natural_descriptor_cmp;
+use crate::wave::csv::{
+    CsvSnapshot, OverwritePending, TemplateValue, template_var_names, write_csv_file,
+};
+use crate::wave::pane::PaneKind;
 
 impl ScopeApp {
+    /// Variables the filename template names, as far as the catalog has them.
+    pub(in crate::app) fn csv_template_var_indexes(&self) -> Vec<usize> {
+        template_var_names(&self.csv.filename_template)
+            .iter()
+            .filter_map(|name| self.inspector.index_by_name(name))
+            .collect()
+    }
+
+    /// Filename variables are read in the background without being listed
+    /// anywhere. Fetch a newly named one at once.
+    pub(in crate::app) fn sync_csv_template_vars(&mut self) {
+        let indexes = self.csv_template_var_indexes();
+        if indexes
+            .iter()
+            .any(|index| !self.csv.watched_template_vars.contains(index))
+        {
+            self.request_watch_read();
+        }
+        self.csv.watched_template_vars = indexes;
+    }
+
+    /// Descriptor indexes of the scalar export: filename variables, Variable
+    /// Controller rows and all Dataframe rows.
+    fn csv_scalar_indexes(&self) -> BTreeSet<usize> {
+        let mut indexes: BTreeSet<usize> = self.csv_template_var_indexes().into_iter().collect();
+        indexes.extend(
+            self.inspector
+                .watch_vars
+                .iter()
+                .filter_map(|watch| watch.descriptor_index),
+        );
+        for (_, tile) in self.viewport.tree.tiles.iter() {
+            if let egui_tiles::Tile::Pane(pane) = tile
+                && pane.kind == PaneKind::Dataframe
+            {
+                indexes.extend(
+                    pane.series
+                        .iter()
+                        .filter_map(|series| self.inspector.index_by_name(&series.var_name)),
+                );
+            }
+        }
+        indexes
+    }
+
+    /// The scalar export, each variable once, sorted by name.
+    pub(in crate::app) fn snapshot_dataframe_vars(&self) -> Vec<(String, Option<f64>)> {
+        let mut vars: Vec<(String, Option<f64>)> = self
+            .csv_scalar_indexes()
+            .into_iter()
+            .filter_map(|index| {
+                let descriptor = self.inspector.descriptors.get(index)?;
+                Some((descriptor.name.clone(), self.inspector.measured(index)))
+            })
+            .collect();
+        vars.sort_by(|a, b| natural_descriptor_cmp(&a.0, &b.0).then_with(|| a.0.cmp(&b.0)));
+        vars
+    }
+
+    pub(in crate::app) fn has_dataframe_csv_data(&self) -> bool {
+        !self.csv_scalar_indexes().is_empty()
+    }
+
+    /// Build the export the CSV settings ask for.
+    pub(in crate::app) fn snapshot_for_csv_export(&self) -> Result<CsvSnapshot, String> {
+        if self.csv.only_dataframes {
+            let dataframe_vars = self.snapshot_dataframe_vars();
+            if dataframe_vars.is_empty() {
+                return Err("No Dataframe data to save".to_owned());
+            }
+            return Ok(CsvSnapshot {
+                dataframe_vars,
+                channel_names: Vec::new(),
+                times: Vec::new(),
+                values: Vec::new(),
+            });
+        }
+        let mut snapshot = self
+            .snapshot_wave_data()
+            .ok_or_else(|| "No wave data to save".to_owned())?;
+        if !self.csv.only_wave {
+            snapshot.dataframe_vars = self.snapshot_dataframe_vars();
+        }
+        Ok(snapshot)
+    }
+
+    /// Resolve a `${var}` filename token. A variable that was never read is an
+    /// error, not 0: a file named `amp0.00` when the amplitude was 1.5 is
+    /// worse than a failed save.
+    pub(in crate::app) fn var_lookup(&self, name: &str) -> Result<TemplateValue, String> {
+        let index = self
+            .inspector
+            .index_by_name(name)
+            .ok_or_else(|| format!("Unknown variable: {name}"))?;
+        let value = self
+            .inspector
+            .measured(index)
+            .ok_or_else(|| format!("'{name}' waiting for value"))?;
+        Ok(if self.inspector.descriptors[index].var.ty.is_float() {
+            TemplateValue::Float(value)
+        } else {
+            TemplateValue::Int(value as i64)
+        })
+    }
+
     pub(in crate::app) fn snapshot_wave_data(&self) -> Option<CsvSnapshot> {
         let mut names: Vec<String> = self.plot_data.series.keys().cloned().collect();
         names.sort();
@@ -32,6 +142,7 @@ impl ScopeApp {
 
         let times = times?;
         (!channel_names.is_empty()).then_some(CsvSnapshot {
+            dataframe_vars: Vec::new(),
             channel_names,
             times,
             values,
@@ -79,16 +190,22 @@ impl ScopeApp {
     }
 
     pub(in crate::app) fn save_csv_with_dialog(&mut self, ctx: &egui::Context) {
-        let Some(snapshot) = self.snapshot_wave_data() else {
-            self.log
-                .push(LogLevel::Warn, "No wave data to save".to_owned());
-            return;
+        let snapshot = match self.snapshot_for_csv_export() {
+            Ok(snapshot) => snapshot,
+            Err(message) => {
+                self.log.push(LogLevel::Warn, message);
+                return;
+            }
         };
 
         let dialog_dir = resolve_snapshot_dir(&self.csv.snapshot_dir);
         let dialog = rfd::FileDialog::new()
             .add_filter("CSV", &["csv"])
-            .set_file_name("scope2000.csv")
+            .set_file_name(if self.csv.only_dataframes {
+                "dataframes.csv"
+            } else {
+                "scope2000.csv"
+            })
             .set_directory(dialog_dir);
 
         if let Some(path) = dialog.save_file() {
@@ -98,13 +215,15 @@ impl ScopeApp {
     }
 
     pub(in crate::app) fn quick_snapshot(&mut self, ctx: &egui::Context) {
-        let Some(snapshot) = self.snapshot_wave_data() else {
-            self.log
-                .push(LogLevel::Warn, "No wave data to save".to_owned());
-            return;
+        let snapshot = match self.snapshot_for_csv_export() {
+            Ok(snapshot) => snapshot,
+            Err(message) => {
+                self.log.push(LogLevel::Warn, message);
+                return;
+            }
         };
 
-        let lookup = |name: &str| self.inspector.value_by_name(name);
+        let lookup = |name: &str| self.var_lookup(name);
         let filename = match evaluate_template(&self.csv.filename_template, &lookup) {
             Ok(filename) => filename,
             Err(error) => {
@@ -255,9 +374,27 @@ fn request_screenshot_write(
     rx
 }
 
+/// The filename template language lives in `wave::csv`.
+pub(in crate::app) use crate::wave::csv::evaluate_template;
+
+fn spawn_csv_write(
+    path: PathBuf,
+    snapshot: CsvSnapshot,
+) -> mpsc::Receiver<Result<PathBuf, String>> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let result = write_csv_file(&path, &snapshot).map(|()| path);
+        let _ = tx.send(result);
+    });
+    rx
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::source::VarType;
+    use crate::variable::WatchEntry;
+    use crate::variable::test_support::{param, param_of};
 
     #[test]
     fn snapshot_dir_keeps_non_empty_config() {
@@ -296,132 +433,99 @@ mod tests {
         assert_eq!(screenshot_path_for_csv(&csv_path, false), None);
     }
 
-    fn lookup_speed(name: &str) -> Option<f64> {
-        (name == "speed").then_some(1.23456)
+    fn harness() -> ScopeApp {
+        crate::app::test_support::test_harness(None).app
     }
 
     #[test]
-    fn template_expands_date_time_tokens() {
-        let name = evaluate_template("scope_${DateTime}", &lookup_speed).unwrap();
-        let stamp = name.strip_prefix("scope_").unwrap();
-        let (date, time) = stamp.split_once('_').unwrap();
-        assert_eq!(date.len(), 8);
-        assert_eq!(time.len(), 6);
-        assert!(date.chars().chain(time.chars()).all(|c| c.is_ascii_digit()));
+    fn scalar_export_unions_deduplicates_and_sorts_every_shown_variable() {
+        let mut app = harness();
+        app.inspector.set_descriptors(vec![
+            param("rotor.rpm"),
+            param("ctrl_v10"),
+            param("ctrl_v2"),
+            param("df_alpha"),
+            param("never_read"),
+        ]);
+        app.inspector.values = vec![Some(1500.123456), Some(10.5), Some(2.25), Some(-3.5), None];
 
-        let date_only = evaluate_template("${Date}", &lookup_speed).unwrap();
-        let time_only = evaluate_template("${Time}", &lookup_speed).unwrap();
-        assert_eq!(date_only.len(), 8);
-        assert_eq!(time_only.len(), 6);
-    }
-
-    #[test]
-    fn template_expands_variable_tokens() {
-        assert_eq!(
-            evaluate_template("run_${speed:.2f}", &lookup_speed).unwrap(),
-            "run_1.23"
-        );
-        assert_eq!(
-            evaluate_template("run_${speed}", &lookup_speed).unwrap(),
-            "run_1.234560"
-        );
-        assert_eq!(
-            evaluate_template("run_${torque}", &lookup_speed).unwrap_err(),
-            "Unknown variable: torque"
-        );
-    }
-
-    #[test]
-    fn template_keeps_legacy_and_unterminated_tokens_literal() {
-        assert_eq!(
-            evaluate_template("scope_{$DateTime}", &lookup_speed).unwrap(),
-            "scope_{$DateTime}"
-        );
-        assert_eq!(
-            evaluate_template("run_{$speed:.2f}", &lookup_speed).unwrap(),
-            "run_{$speed:.2f}"
-        );
-        assert_eq!(
-            evaluate_template("run_${speed", &lookup_speed).unwrap(),
-            "run_${speed"
-        );
-    }
-}
-
-pub(in crate::app) fn evaluate_template(
-    template: &str,
-    var_lookup: &dyn Fn(&str) -> Option<f64>,
-) -> Result<String, String> {
-    let now = chrono::Local::now();
-    let mut result = String::with_capacity(template.len());
-    let chars: Vec<char> = template.chars().collect();
-    let mut index = 0;
-
-    while index < chars.len() {
-        if index + 1 < chars.len() && chars[index] == '$' && chars[index + 1] == '{' {
-            let start = index;
-            let mut end = None;
-            for (cursor, character) in chars.iter().enumerate().skip(index + 2) {
-                if *character == '}' {
-                    end = Some(cursor);
-                    break;
-                }
-            }
-            let Some(end) = end else {
-                result.push(chars[index]);
-                index += 1;
-                continue;
-            };
-            let token: String = chars[(start + 2)..end].iter().collect();
-            result.push_str(&resolve_token(&token, &now, var_lookup)?);
-            index = end + 1;
-        } else {
-            result.push(chars[index]);
-            index += 1;
+        // Filename variables, Variable Controller and Dataframes overlap.
+        app.csv.filename_template = "run_${rotor.rpm:.0f}_${ctrl_v2:.1f}".to_owned();
+        for (row, name) in ["ctrl_v10", "ctrl_v2", "never_read"]
+            .into_iter()
+            .enumerate()
+        {
+            app.inspector.watch_vars.push(WatchEntry {
+                var_name: name.to_owned(),
+                descriptor_index: app.inspector.index_by_name(name),
+                row,
+                write_buf: String::new(),
+                write_history: Vec::new(),
+            });
         }
+        app.add_dataframe_with(&["df_alpha".to_owned(), "ctrl_v10".to_owned()]);
+
+        let scalars = app.snapshot_dataframe_vars();
+        assert_eq!(
+            scalars,
+            vec![
+                ("ctrl_v2".to_owned(), Some(2.25)),
+                ("ctrl_v10".to_owned(), Some(10.5)),
+                ("df_alpha".to_owned(), Some(-3.5)),
+                ("never_read".to_owned(), None),
+                ("rotor.rpm".to_owned(), Some(1500.123456)),
+            ]
+        );
+
+        // Without wave data only the scalar-only mode has something to save.
+        assert!(app.snapshot_for_csv_export().is_err());
+        app.csv.only_dataframes = true;
+        let snapshot = app.snapshot_for_csv_export().expect("scalars only");
+        assert_eq!(snapshot.dataframe_vars, scalars);
+        assert!(snapshot.channel_names.is_empty() && snapshot.times.is_empty());
+
+        app.plot_data.push("ch_a", 0.0, 0.1);
+        app.plot_data.push("ch_a", 0.001, 0.2);
+        app.csv.only_dataframes = false;
+        let snapshot = app.snapshot_for_csv_export().expect("both");
+        assert_eq!(snapshot.dataframe_vars, scalars);
+        assert_eq!(snapshot.channel_names, ["ch_a"]);
+        assert_eq!(snapshot.times.len(), 2);
+
+        app.csv.only_wave = true;
+        let snapshot = app.snapshot_for_csv_export().expect("wave only");
+        assert!(snapshot.dataframe_vars.is_empty());
+        assert_eq!(snapshot.channel_names, ["ch_a"]);
     }
 
-    Ok(result)
-}
+    #[test]
+    fn filename_variables_read_as_their_native_type_or_say_why_not() {
+        let mut app = harness();
+        app.inspector.set_descriptors(vec![
+            param_of("mode", VarType::I16),
+            param_of("steps", VarType::I32),
+            param_of("count", VarType::U32),
+            param("vdc"),
+            param("cold"),
+        ]);
+        app.inspector.values = vec![Some(3.0), Some(-42.0), Some(0.0), Some(12.5), None];
 
-fn resolve_token(
-    token: &str,
-    now: &chrono::DateTime<chrono::Local>,
-    var_lookup: &dyn Fn(&str) -> Option<f64>,
-) -> Result<String, String> {
-    match token {
-        "Date" => Ok(now.format("%Y%m%d").to_string()),
-        "Time" => Ok(now.format("%H%M%S").to_string()),
-        "DateTime" => Ok(now.format("%Y%m%d_%H%M%S").to_string()),
-        _ => {
-            if let Some((name, fmt)) = token.split_once(':') {
-                let value = var_lookup(name).ok_or_else(|| format!("Unknown variable: {name}"))?;
-                let precision = parse_precision(fmt)?;
-                Ok(format!("{value:.precision$}"))
-            } else {
-                let value =
-                    var_lookup(token).ok_or_else(|| format!("Unknown variable: {token}"))?;
-                Ok(format!("{value:.6}"))
-            }
-        }
+        let lookup = |name: &str| app.var_lookup(name);
+        assert_eq!(
+            evaluate_template(
+                "run\n${mode}\n${steps}\n${count}\n${vdc}\n${vdc:.1f}",
+                &lookup
+            )
+            .unwrap(),
+            "run_3_-42_0_12.500000_12.5"
+        );
+        assert_eq!(
+            app.var_lookup("cold").unwrap_err(),
+            "'cold' waiting for value"
+        );
+        assert_eq!(
+            app.var_lookup("nope").unwrap_err(),
+            "Unknown variable: nope"
+        );
     }
-}
-
-fn parse_precision(fmt: &str) -> Result<usize, String> {
-    let fmt = fmt.strip_prefix('.').unwrap_or(fmt);
-    let fmt = fmt.strip_suffix('f').unwrap_or(fmt);
-    fmt.parse::<usize>()
-        .map_err(|_| format!("Invalid format spec: {fmt}"))
-}
-
-fn spawn_csv_write(
-    path: PathBuf,
-    snapshot: CsvSnapshot,
-) -> mpsc::Receiver<Result<PathBuf, String>> {
-    let (tx, rx) = mpsc::channel();
-    std::thread::spawn(move || {
-        let result = write_csv_file(&path, &snapshot).map(|()| path);
-        let _ = tx.send(result);
-    });
-    rx
 }

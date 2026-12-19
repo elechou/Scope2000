@@ -216,6 +216,8 @@ pub(crate) struct CsvExportConfig {
     pub filename_template: String,
     pub ultra_fast: bool,
     pub save_with_screenshot: bool,
+    pub only_dataframes: bool,
+    pub only_wave: bool,
 }
 
 impl Default for CsvExportConfig {
@@ -225,6 +227,8 @@ impl Default for CsvExportConfig {
             filename_template: "scope_${DateTime}".to_owned(),
             ultra_fast: false,
             save_with_screenshot: false,
+            only_dataframes: false,
+            only_wave: false,
         }
     }
 }

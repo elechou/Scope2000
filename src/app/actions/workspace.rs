@@ -30,6 +30,8 @@ impl ScopeApp {
         };
         self.csv.ultra_fast = workspace.csv_export.ultra_fast;
         self.csv.save_with_screenshot = workspace.csv_export.save_with_screenshot;
+        self.csv.only_dataframes = workspace.csv_export.only_dataframes;
+        self.csv.only_wave = !self.csv.only_dataframes && workspace.csv_export.only_wave;
 
         if let Some(ref json) = workspace.layout.tree_json {
             self.viewport.tree =
@@ -323,6 +325,8 @@ impl ScopeApp {
             filename_template: self.csv.filename_template.clone(),
             ultra_fast: self.csv.ultra_fast,
             save_with_screenshot: self.csv.save_with_screenshot,
+            only_dataframes: self.csv.only_dataframes,
+            only_wave: self.csv.only_wave,
         };
         workspace.layout.tree_json = serde_json::to_string_pretty(&self.viewport.tree).ok();
         workspace.layout.blueprint_order = self

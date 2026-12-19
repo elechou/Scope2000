@@ -5,6 +5,7 @@ use crate::theme;
 use crate::variable::InspectorState;
 
 use super::csv::CsvState;
+use super::dnd::{DropAction, VarDragPayload};
 use super::{
     DEFAULT_TICK_HZ, MAX_RECORD_POINTS_ABSOLUTE, MIN_PRESCALER, MIN_RECORD_POINTS, WaveState,
     effective_tick_hz, format_record_duration, nearest_sampling_prescaler,
@@ -756,7 +757,20 @@ fn show_csv_settings_popup(ui: &egui::Ui, csv: &mut CsvState, anchor: egui::Rect
                     theme::modal_title(ui, "CSV Export Settings");
                     ui.add_space(8.0);
 
-                    ui.checkbox(&mut csv.save_with_screenshot, "Save with screenshot");
+                    ui.horizontal(|ui| {
+                        ui.checkbox(&mut csv.save_with_screenshot, "Save with screenshot");
+                        ui.add_space(8.0);
+                        if ui
+                            .checkbox(&mut csv.only_dataframes, "Only Dataframes")
+                            .changed()
+                            && csv.only_dataframes
+                        {
+                            csv.only_wave = false;
+                        }
+                        if ui.checkbox(&mut csv.only_wave, "Only Wave").changed() && csv.only_wave {
+                            csv.only_dataframes = false;
+                        }
+                    });
                     ui.add_space(4.0);
                     ui.separator();
                     ui.add_space(4.0);
@@ -783,12 +797,13 @@ fn show_csv_settings_popup(ui: &egui::Ui, csv: &mut CsvState, anchor: egui::Rect
                         });
                     });
 
-                    // Filename template
-                    ui.horizontal(|ui| {
+                    // Filename template (wraps and allows Enter; newlines decode to `_`)
+                    ui.horizontal_top(|ui| {
                         ui.label("File");
                         ui.add_enabled(
                             editable,
-                            egui::TextEdit::singleline(&mut csv.filename_template)
+                            egui::TextEdit::multiline(&mut csv.filename_template)
+                                .desired_rows(1)
                                 .desired_width(ui.available_width())
                                 .hint_text("wave_${DateTime}"),
                         );
@@ -807,5 +822,527 @@ fn show_csv_settings_popup(ui: &egui::Ui, csv: &mut CsvState, anchor: egui::Rect
     // Close when clicking outside the popup (but not on the gear button itself)
     if settings_popup_clicked_outside(ui, resp.response.rect, anchor) {
         csv.show_settings = false;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn render_csv_popup(csv: &mut CsvState) -> egui::Rect {
+        let ctx = egui::Context::default();
+        theme::setup_fonts_and_icons(&ctx);
+        theme::apply_theme(&ctx);
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1280.0, 800.0));
+        let anchor = egui::Rect::from_min_size(egui::pos2(240.0, 120.0), egui::vec2(28.0, 28.0));
+        let mut popup_rect = egui::Rect::NOTHING;
+
+        for _ in 0..3 {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                show_csv_settings_popup(ui, csv, anchor);
+            });
+            out.textures_delta.clear();
+            let popup_id = egui::Id::unique("csv_settings_popup");
+            if let Some(rect) = ctx.memory(|m| m.area_rect(popup_id)) {
+                popup_rect = rect;
+            }
+        }
+        popup_rect
+    }
+
+    #[test]
+    fn csv_settings_file_input_wraps_and_expands_downward() {
+        let mut short_csv = CsvState {
+            show_settings: true,
+            ultra_fast: true,
+            filename_template: "wave_${DateTime}".into(),
+            ..Default::default()
+        };
+        let short_rect = render_csv_popup(&mut short_csv);
+
+        let mut long_csv = CsvState {
+            show_settings: true,
+            ultra_fast: true,
+            filename_template:
+                "motor_${rotateValue.rpm:.0f}rpm_vdc${vdc:.1f}_id${i_d:.2f}_iq${i_q:.2f}_temp${temp_c:.1f}_${DateTime}"
+                    .into(),
+            ..Default::default()
+        };
+        let long_rect = render_csv_popup(&mut long_csv);
+
+        assert!(
+            long_rect.height() > short_rect.height() + 10.0,
+            "expected long File template to wrap and grow downward: short={short_rect:?}, long={long_rect:?}"
+        );
+        // Width must stay bounded by the popup width rather than stretching horizontally.
+        assert!(
+            (long_rect.width() - short_rect.width()).abs() <= 2.0,
+            "expected popup width to stay stable: short={short_rect:?}, long={long_rect:?}"
+        );
+        // The top checkbox row (Save with screenshot + Only Dataframes + Only Wave)
+        // must fit inside the configured popup width without widening it.
+        assert!(
+            short_rect.width() <= CSV_SETTINGS_POPUP_WIDTH + 32.0,
+            "popup widened beyond expected width: {short_rect:?}"
+        );
+    }
+
+    #[test]
+    fn csv_settings_mode_checkboxes_default_unchecked_and_are_mutually_exclusive() {
+        let mut csv = CsvState {
+            show_settings: true,
+            ..Default::default()
+        };
+        assert!(!csv.only_dataframes);
+        assert!(!csv.only_wave);
+
+        let ctx = egui::Context::default();
+        theme::setup_fonts_and_icons(&ctx);
+        theme::apply_theme(&ctx);
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1280.0, 800.0));
+        let anchor = egui::Rect::from_min_size(egui::pos2(240.0, 120.0), egui::vec2(28.0, 28.0));
+
+        let find_checkbox_center = |out: &egui::FullOutput, label: &str| -> egui::Pos2 {
+            for clipped in &out.shapes {
+                if let egui::epaint::Shape::Text(text) = &clipped.shape
+                    && text.galley.text() == label
+                {
+                    return clipped.shape.visual_bounding_rect().center();
+                }
+            }
+            panic!("checkbox label '{label}' not found in rendered shapes");
+        };
+
+        let click_at = |pos: Option<egui::Pos2>, csv: &mut CsvState| -> egui::FullOutput {
+            let mut events = Vec::new();
+            if let Some(p) = pos {
+                events.push(egui::Event::PointerMoved(p));
+                events.push(egui::Event::PointerButton {
+                    pos: p,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                });
+                events.push(egui::Event::PointerButton {
+                    pos: p,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                show_csv_settings_popup(ui, csv, anchor);
+            });
+            out.textures_delta.clear();
+            out
+        };
+
+        let _ = click_at(None, &mut csv);
+        let out = click_at(None, &mut csv);
+        let screenshot_pos = find_checkbox_center(&out, "Save with screenshot");
+        let df_pos = find_checkbox_center(&out, "Only Dataframes");
+        let wave_pos = find_checkbox_center(&out, "Only Wave");
+
+        // All three checkboxes sit on the same horizontal row, in order.
+        assert!((screenshot_pos.y - df_pos.y).abs() <= 2.0);
+        assert!((df_pos.y - wave_pos.y).abs() <= 2.0);
+        assert!(screenshot_pos.x < df_pos.x && df_pos.x < wave_pos.x);
+
+        // Click "Only Dataframes"
+        let _ = click_at(Some(df_pos), &mut csv);
+        assert!(csv.only_dataframes);
+        assert!(!csv.only_wave);
+
+        // Click "Only Wave" -> unchecks "Only Dataframes"
+        let _ = click_at(Some(wave_pos), &mut csv);
+        assert!(!csv.only_dataframes);
+        assert!(csv.only_wave);
+
+        // Click "Only Wave" again -> both unchecked
+        let _ = click_at(Some(wave_pos), &mut csv);
+        assert!(!csv.only_dataframes);
+        assert!(!csv.only_wave);
+    }
+
+    #[test]
+    fn csv_settings_popup_only_closes_when_gear_button_is_clicked_again() {
+        let mut csv = CsvState::default();
+        let ctx = egui::Context::default();
+        theme::setup_fonts_and_icons(&ctx);
+        theme::apply_theme(&ctx);
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1280.0, 800.0));
+
+        let run_frame = |events: Vec<egui::Event>, csv: &mut CsvState| -> egui::FullOutput {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                egui::Panel::left("csv_test_panel")
+                    .exact_size(260.0)
+                    .show(ui, |ui| {
+                        show_csv_export(ui, csv, true, None, &mut None);
+                    });
+            });
+            out.textures_delta.clear();
+            out
+        };
+
+        let click = |pos: egui::Pos2| {
+            vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]
+        };
+
+        let _ = run_frame(vec![], &mut csv);
+        let out = run_frame(vec![], &mut csv);
+        let gear_pos = out
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                egui::epaint::Shape::Text(text) if text.galley.text() == GLYPH_SETTINGS => {
+                    Some(clipped.shape.visual_bounding_rect().center())
+                }
+                _ => None,
+            })
+            .expect("settings gear button");
+
+        // Clicking gear opens popup.
+        let _ = run_frame(click(gear_pos), &mut csv);
+        assert!(csv.show_settings);
+        let _ = run_frame(vec![], &mut csv);
+        let popup_rect = ctx
+            .memory(|m| m.area_rect(egui::Id::unique("csv_settings_popup")))
+            .expect("popup rect");
+
+        // Clicking inside the popup keeps it open.
+        let _ = run_frame(click(popup_rect.center()), &mut csv);
+        assert!(csv.show_settings);
+
+        // Clicking outside the popup also keeps it open (so user can grab variables to drag).
+        let _ = run_frame(click(egui::pos2(1000.0, 600.0)), &mut csv);
+        assert!(csv.show_settings);
+
+        // Actively clicking the gear button again closes it.
+        let _ = run_frame(click(gear_pos), &mut csv);
+        assert!(!csv.show_settings);
+    }
+
+    #[test]
+    fn csv_settings_file_input_accepts_var_drag_highlights_blue_and_appends_newline_token() {
+        use super::super::dnd::DragSource;
+
+        let mut csv = CsvState {
+            show_settings: true,
+            ultra_fast: true,
+            filename_template: "wave_${DateTime}".into(),
+            ..Default::default()
+        };
+        let ctx = egui::Context::default();
+        theme::setup_fonts_and_icons(&ctx);
+        theme::apply_theme(&ctx);
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1280.0, 800.0));
+        let anchor = egui::Rect::from_min_size(egui::pos2(240.0, 120.0), egui::vec2(28.0, 28.0));
+
+        let mut time = 0.0_f64;
+        let mut run_frame = |events: Vec<egui::Event>,
+                             csv: &mut CsvState,
+                             drop_action: &mut Option<DropAction>|
+         -> egui::FullOutput {
+            *drop_action = None;
+            time += 0.2;
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                show_csv_settings_popup(ui, csv, anchor, drop_action);
+            });
+            out.textures_delta.clear();
+            out
+        };
+
+        let mut drop_action = None;
+        let _ = run_frame(vec![], &mut csv, &mut drop_action);
+        let out = run_frame(vec![], &mut csv, &mut drop_action);
+
+        let file_input_center = out
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                egui::epaint::Shape::Text(text) if text.galley.text() == "wave_${DateTime}" => {
+                    Some(clipped.shape.visual_bounding_rect().center())
+                }
+                _ => None,
+            })
+            .expect("File template text box");
+
+        // Simulate dragging a variable from Variable Controller onto the File input.
+        egui::DragAndDrop::set_payload(
+            &ctx,
+            VarDragPayload {
+                names: vec!["motor.rpm".into()],
+                source: DragSource::VariableController { row: 0 },
+            },
+        );
+        let hover_out = run_frame(
+            vec![egui::Event::PointerMoved(file_input_center)],
+            &mut csv,
+            &mut drop_action,
+        );
+        assert_eq!(drop_action, Some(DropAction::Add));
+        assert!(
+            hover_out.shapes.iter().any(|clipped| match &clipped.shape {
+                egui::epaint::Shape::Rect(rect) => {
+                    rect.rect.contains(file_input_center)
+                        && rect.stroke.color == theme::DROP_TARGET_STROKE
+                        && rect.stroke.width == 2.0
+                }
+                _ => false,
+            }),
+            "expected blue drop target border on File input while hovering"
+        );
+        assert!(
+            hover_out.shapes.iter().any(|clipped| match &clipped.shape {
+                egui::epaint::Shape::Rect(rect) => {
+                    rect.rect.contains(file_input_center)
+                        && rect.fill == theme::DROP_TARGET_STROKE.gamma_multiply(0.25)
+                }
+                _ => false,
+            }),
+            "expected blue drop target fill on File input while hovering"
+        );
+        assert!(csv.show_settings);
+
+        // Release over the File input -> appends newline + `${var}` and stays open.
+        let _ = run_frame(
+            vec![egui::Event::PointerButton {
+                pos: file_input_center,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            &mut csv,
+            &mut drop_action,
+        );
+        assert_eq!(csv.filename_template, "wave_${DateTime}\n${motor.rpm}");
+        assert!(csv.show_settings);
+
+        // Dropping a second variable (e.g. from WaveLayout) appends another newline + `${var}`.
+        egui::DragAndDrop::set_payload(
+            &ctx,
+            VarDragPayload {
+                names: vec!["mode".into()],
+                source: DragSource::WaveLayout {
+                    tile_id: egui_tiles::TileId::from_u64(1),
+                    index: 0,
+                },
+            },
+        );
+        let _ = run_frame(
+            vec![egui::Event::PointerMoved(file_input_center)],
+            &mut csv,
+            &mut drop_action,
+        );
+        let _ = run_frame(
+            vec![egui::Event::PointerButton {
+                pos: file_input_center,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            &mut csv,
+            &mut drop_action,
+        );
+        assert_eq!(
+            csv.filename_template,
+            "wave_${DateTime}\n${motor.rpm}\n${mode}"
+        );
+
+        // When Ultra Fast Snapshot is disabled, File input ignores drops.
+        csv.ultra_fast = false;
+        egui::DragAndDrop::set_payload(
+            &ctx,
+            VarDragPayload {
+                names: vec!["ignored".into()],
+                source: DragSource::VariableMap,
+            },
+        );
+        let _ = run_frame(
+            vec![egui::Event::PointerMoved(file_input_center)],
+            &mut csv,
+            &mut drop_action,
+        );
+        assert_eq!(drop_action, None);
+        let _ = run_frame(
+            vec![egui::Event::PointerButton {
+                pos: file_input_center,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            &mut csv,
+            &mut drop_action,
+        );
+        assert_eq!(
+            csv.filename_template,
+            "wave_${DateTime}\n${motor.rpm}\n${mode}"
+        );
+    }
+
+    #[test]
+    fn drag_from_variable_list_into_open_csv_settings_file_input() {
+        let ctx = egui::Context::default();
+        theme::setup_fonts_and_icons(&ctx);
+        theme::apply_theme(&ctx);
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1280.0, 800.0));
+
+        let mut inspector = InspectorState::default();
+        inspector.set_descriptors(vec![crate::variable::test_support::param("ctrl_mode")]);
+
+        let mut csv = CsvState {
+            show_settings: true,
+            ultra_fast: true,
+            filename_template: "snap_${DateTime}".into(),
+            ..Default::default()
+        };
+        let mut drop_action = None;
+        let mut time = 0.0_f64;
+
+        let mut frame = |events: Vec<egui::Event>,
+                         csv: &mut CsvState,
+                         drop_action: &mut Option<DropAction>|
+         -> egui::FullOutput {
+            *drop_action = None;
+            time += 0.2;
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                egui::Panel::left("data_panel_test")
+                    .exact_size(260.0)
+                    .show(ui, |ui| {
+                        show_csv_export(ui, csv, true, None, drop_action);
+                    });
+                egui::Window::new("Variable List")
+                    .fixed_pos(egui::pos2(850.0, 80.0))
+                    .default_size([260.0, 300.0])
+                    .show(ui.ctx(), |ui| {
+                        crate::variable::panel::show_all_variables(
+                            ui,
+                            &inspector,
+                            &[],
+                            &mut String::new(),
+                            crate::variable::panel::VariableListPermissions {
+                                edit_refs: true,
+                                clear_dangling: true,
+                            },
+                        );
+                    });
+            });
+            out.textures_delta.clear();
+            out
+        };
+
+        let _ = frame(vec![], &mut csv, &mut drop_action);
+        let out = frame(vec![], &mut csv, &mut drop_action);
+        let source = out
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                egui::epaint::Shape::Text(text) if text.galley.text() == "ctrl_mode" => {
+                    Some(clipped.shape.visual_bounding_rect().center())
+                }
+                _ => None,
+            })
+            .expect("variable row in Variable List");
+        let target = out
+            .shapes
+            .iter()
+            .find_map(|clipped| match &clipped.shape {
+                egui::epaint::Shape::Text(text) if text.galley.text() == "snap_${DateTime}" => {
+                    Some(clipped.shape.visual_bounding_rect().center())
+                }
+                _ => None,
+            })
+            .expect("File input in CSV Export Settings");
+
+        let btn = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+
+        // Press on variable in Variable List -> popup must NOT close!
+        let _ = frame(
+            vec![egui::Event::PointerMoved(source), btn(source, true)],
+            &mut csv,
+            &mut drop_action,
+        );
+        assert!(csv.show_settings);
+
+        // Start drag
+        let _ = frame(
+            vec![egui::Event::PointerMoved(source + egui::vec2(-18.0, 0.0))],
+            &mut csv,
+            &mut drop_action,
+        );
+        assert!(csv.show_settings);
+
+        // Hover over File input -> blue highlight + Add action
+        let _ = frame(
+            vec![egui::Event::PointerMoved(target)],
+            &mut csv,
+            &mut drop_action,
+        );
+        assert_eq!(drop_action, Some(DropAction::Add));
+        assert!(csv.show_settings);
+
+        // Release over File input -> appends newline + `${ctrl_mode}`
+        let _ = frame(vec![btn(target, false)], &mut csv, &mut drop_action);
+        assert_eq!(csv.filename_template, "snap_${DateTime}\n${ctrl_mode}");
+        assert!(csv.show_settings);
+    }
+
+    #[test]
+    fn append_template_vars_handles_empty_trailing_newline_and_multiple_vars() {
+        let mut s = String::new();
+        append_template_vars(&mut s, &["a".into()]);
+        assert_eq!(s, "${a}");
+
+        append_template_vars(&mut s, &["b".into(), "c".into()]);
+        assert_eq!(s, "${a}\n${b}\n${c}");
+
+        s.push('\n');
+        append_template_vars(&mut s, &["d".into()]);
+        assert_eq!(s, "${a}\n${b}\n${c}\n${d}");
     }
 }

@@ -277,6 +277,7 @@ impl ScopeApp {
     /// yields an empty capture.
     fn seq_capture_now(&mut self, reply: std::sync::mpsc::Sender<Result<CsvSnapshot, String>>) {
         let snapshot = self.snapshot_wave_data().unwrap_or(CsvSnapshot {
+            dataframe_vars: Vec::new(),
             channel_names: Vec::new(),
             times: Vec::new(),
             values: Vec::new(),
