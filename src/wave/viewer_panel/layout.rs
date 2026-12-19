@@ -3,8 +3,8 @@ use eframe::egui;
 use crate::theme;
 use crate::variable::InspectorState;
 use crate::wave::pane::{
-    AxisRange, DATAFRAME_MAX_COLUMNS, DATAFRAME_MAX_FLOAT_DECIMALS,
-    DATAFRAME_MAX_REFRESH_INTERVAL_SECS, DATAFRAME_MAX_WIDTH_RATIO,
+    AxisRange, DATAFRAME_DEFAULT_FIXED_DECIMALS, DATAFRAME_MAX_COLUMNS,
+    DATAFRAME_MAX_FLOAT_DECIMALS, DATAFRAME_MAX_REFRESH_INTERVAL_SECS, DATAFRAME_MAX_WIDTH_RATIO,
     DATAFRAME_MIN_REFRESH_INTERVAL_SECS, DATAFRAME_MIN_WIDTH_RATIO, LegendCorner, PaneKind,
 };
 use crate::wave::selection::Selection;
@@ -15,7 +15,7 @@ use super::ViewportPanelState;
 // Selection panel
 // ---------------------------------------------------------------------------
 
-const PROP_LABEL_WIDTH: f32 = 60.0;
+const PROP_LABEL_WIDTH: f32 = 64.0;
 
 /// Fixed-width, left-aligned property label for grid cells.
 fn prop_label(ui: &mut egui::Ui, text: &str) {
@@ -193,6 +193,7 @@ fn show_pane_selection(
         let mut next_col_count = prev_col_count;
         let mut apply_widths = false;
         let mut auto_arrange = false;
+        let mut remove_duplicates = false;
 
         section_heading(ui, "Table");
         ui.add_space(1.0);
@@ -226,26 +227,71 @@ fn show_pane_selection(
                         }
                     });
                     ui.end_row();
+                });
+        });
+
+        section_heading(ui, "Number format");
+        ui.add_space(1.0);
+        ui.push_id(("dataframe_decimals_props", tile_id), |ui| {
+            let last_decimals_id = egui::Id::unique(("dataframe_last_float_decimals", tile_id));
+            let mut decimals = props
+                .dataframe
+                .float_decimals
+                .unwrap_or_else(|| {
+                    ui.ctx()
+                        .data(|d| d.get_temp::<usize>(last_decimals_id))
+                        .unwrap_or(DATAFRAME_DEFAULT_FIXED_DECIMALS)
+                })
+                .min(DATAFRAME_MAX_FLOAT_DECIMALS);
+            let mut is_natural = props.dataframe.float_decimals.is_none();
+
+            egui::Grid::new("dataframe_decimals_grid")
+                .num_columns(2)
+                .spacing([8.0, 2.0])
+                .show(ui, |ui| {
+                    prop_label(ui, "Natural");
+                    ui.checkbox(&mut is_natural, "").on_hover_text(
+                        "Display floating-point values with natural significant digits",
+                    );
+                    ui.end_row();
+
+                    prop_label(ui, "Scientific");
+                    ui.checkbox(&mut props.dataframe.float_scientific, "")
+                        .on_hover_text("Display floating-point values in scientific notation");
+                    ui.end_row();
 
                     prop_label(ui, "Decimals");
-                    let dec_label = props
-                        .dataframe
-                        .float_decimals
-                        .map_or_else(|| "Auto".to_owned(), |d| d.to_string());
-                    egui::ComboBox::from_id_salt("dataframe_float_decimals")
-                        .selected_text(dec_label)
-                        .show_ui(ui, |ui| {
-                            ui.selectable_value(&mut props.dataframe.float_decimals, None, "Auto");
-                            for d in 0..=DATAFRAME_MAX_FLOAT_DECIMALS {
-                                ui.selectable_value(
-                                    &mut props.dataframe.float_decimals,
-                                    Some(d),
-                                    d.to_string(),
-                                );
+                    ui.add_enabled_ui(!is_natural, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            if ui
+                                .add_enabled(decimals > 0, egui::Button::new("-"))
+                                .clicked()
+                            {
+                                decimals -= 1;
+                            }
+                            ui.add(
+                                egui::DragValue::new(&mut decimals)
+                                    .range(0..=DATAFRAME_MAX_FLOAT_DECIMALS)
+                                    .speed(0.1),
+                            );
+                            if ui
+                                .add_enabled(
+                                    decimals < DATAFRAME_MAX_FLOAT_DECIMALS,
+                                    egui::Button::new("+"),
+                                )
+                                .clicked()
+                            {
+                                decimals += 1;
                             }
                         });
+                    });
                     ui.end_row();
                 });
+
+            ui.ctx()
+                .data_mut(|d| d.insert_temp(last_decimals_id, decimals));
+            props.dataframe.float_decimals = if is_natural { None } else { Some(decimals) };
         });
 
         section_heading(ui, "Refresh");
@@ -317,6 +363,35 @@ fn show_pane_selection(
             }
         });
 
+        let has_vars = !series.is_empty();
+        section_heading(ui, "Auto arrange");
+        ui.add_space(2.0);
+        ui.push_id(("dataframe_auto_arrange", tile_id), |ui| {
+            ui.checkbox(
+                &mut props.dataframe.auto_arrange_keep_structs,
+                "Keep structs together",
+            )
+            .on_hover_text("Do not split members of the same struct across columns");
+            ui.checkbox(
+                &mut props.dataframe.auto_arrange_struct_gaps,
+                "Blank lines around structs",
+            )
+            .on_hover_text("Insert an empty row before and after struct groups");
+            ui.add_space(4.0);
+            if theme::action_button_response_w(
+                ui,
+                "Auto Arrange",
+                theme::WIDGET_BG,
+                has_vars,
+                ui.available_width(),
+            )
+            .on_hover_text("Sort variables by name and distribute evenly across columns")
+            .clicked()
+            {
+                auto_arrange = true;
+            }
+        });
+
         ui.add_space(4.0);
         ui.separator();
         ui.add_space(4.0);
@@ -334,18 +409,20 @@ fn show_pane_selection(
             ui.ctx().request_repaint();
         }
         ui.add_space(4.0);
-        let has_vars = !series.is_empty();
+        let has_duplicates = vp.tree.tiles.get(tile_id).is_some_and(
+            |t| matches!(t, egui_tiles::Tile::Pane(p) if p.has_dataframe_duplicates()),
+        );
         if theme::action_button_response_w(
             ui,
-            "Auto Arrange",
+            "Remove Duplicates",
             theme::WIDGET_BG,
             can_edit_variable_refs && has_duplicates,
             ui.available_width(),
         )
-        .on_hover_text("Sort variables by name and distribute evenly across columns")
+        .on_hover_text("Remove duplicate variables in this Dataframe, keeping the first occurrence")
         .clicked()
         {
-            auto_arrange = true;
+            remove_duplicates = true;
         }
         ui.add_space(4.0);
         if theme::action_button_w(
@@ -362,7 +439,12 @@ fn show_pane_selection(
         if let Some(egui_tiles::Tile::Pane(p)) = vp.tree.tiles.get_mut(tile_id) {
             p.properties.dataframe.refresh_interval_secs = props.dataframe.refresh_interval_secs;
             p.properties.dataframe.float_decimals = props.dataframe.float_decimals;
+            p.properties.dataframe.float_scientific = props.dataframe.float_scientific;
             p.properties.dataframe.width_ratio = props.dataframe.width_ratio;
+            p.properties.dataframe.auto_arrange_keep_structs =
+                props.dataframe.auto_arrange_keep_structs;
+            p.properties.dataframe.auto_arrange_struct_gaps =
+                props.dataframe.auto_arrange_struct_gaps;
             p.properties.dataframe.normalize();
             if next_col_count != prev_col_count {
                 p.set_dataframe_column_count(next_col_count);
@@ -372,6 +454,9 @@ fn show_pane_selection(
             }
             if auto_arrange {
                 p.auto_arrange_dataframe();
+            }
+            if remove_duplicates {
+                p.remove_dataframe_duplicates();
             }
         }
     }
@@ -905,7 +990,7 @@ mod tests {
         let mut tiles = egui_tiles::Tiles::default();
         let mut df = ViewPane::new("Dataframe 1", PaneKind::Dataframe);
         df.set_dataframe_column_count(2);
-        assert_eq!(df.properties.dataframe.width_ratio, [1.0, 1.0]);
+        assert_eq!(df.properties.dataframe.width_ratio, [1.0, 0.5]);
         df.properties.dataframe.width_ratio = [3.0, 2.0];
         let tile_id = tiles.insert_pane(df);
         let root = tiles.insert_tab_tile(vec![tile_id]);
@@ -1023,7 +1108,7 @@ mod tests {
         );
         assert_eq!(
             weights_before_apply,
-            vec![1.0, 1.0, 1.0, 1.0],
+            vec![1.0, 0.5, 1.0, 0.5],
             "actual Dataframe widths must not change before clicking Apply"
         );
 
@@ -1139,33 +1224,27 @@ mod tests {
         run_frame(vec![], &mut tree);
         let out = run_frame(vec![], &mut tree);
 
-        // Standalone sections exist, and Natural is no longer shown (unchecked = natural/raw).
+        // Standalone sections exist.
         let _ = find_text_rect(&out, "Number format");
         let _ = find_text_rect(&out, "Auto arrange");
-        assert!(
-            !out.shapes
-                .iter()
-                .any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.text() == "Natural"))
+
+        // Uncheck Natural (checkbox sits right of the "Natural" label).
+        let natural_rect = find_text_rect(&out, "Natural");
+        let natural_cb_pos = pos2(
+            natural_rect.left() + PROP_LABEL_WIDTH + 16.0,
+            natural_rect.center().y,
         );
+        run_frame(click(natural_cb_pos), &mut tree);
+        let out = run_frame(vec![], &mut tree);
 
         let pane_decimals = |tree: &egui_tiles::Tree<ViewPane>| match tree.tiles.get(tile_id) {
             Some(egui_tiles::Tile::Pane(p)) => p.properties.dataframe.float_decimals,
             _ => panic!("pane missing"),
         };
-        let pane_scientific = |tree: &egui_tiles::Tree<ViewPane>| match tree.tiles.get(tile_id) {
-            Some(egui_tiles::Tile::Pane(p)) => p.properties.dataframe.float_scientific,
-            _ => panic!("pane missing"),
-        };
+        assert_eq!(pane_decimals(&tree), Some(DATAFRAME_DEFAULT_FIXED_DECIMALS));
 
-        // Both Scientific and Decimals default to unchecked (natural/raw display).
-        assert_eq!(pane_decimals(&tree), None);
-        assert!(!pane_scientific(&tree));
-
+        // Click '+' on the Decimals row (second '+' button in the panel; first is Columns).
         let decimals_rect = find_text_rect(&out, "Decimals");
-        let decimals_cb_pos = pos2(
-            decimals_rect.left() + PROP_LABEL_WIDTH + 16.0,
-            decimals_rect.center().y,
-        );
         let plus_pos = out
             .shapes
             .iter()
@@ -1197,15 +1276,6 @@ mod tests {
             })
             .expect("Decimals - button");
 
-        // While Decimals is unchecked, clicking '+' leaves float_decimals as None.
-        run_frame(click(plus_pos), &mut tree);
-        assert_eq!(pane_decimals(&tree), None);
-
-        // Check Decimals -> enables fixed decimal rounding with default precision.
-        run_frame(click(decimals_cb_pos), &mut tree);
-        let out = run_frame(vec![], &mut tree);
-        assert_eq!(pane_decimals(&tree), Some(DATAFRAME_DEFAULT_FIXED_DECIMALS));
-
         run_frame(click(plus_pos), &mut tree);
         assert_eq!(
             pane_decimals(&tree),
@@ -1214,8 +1284,8 @@ mod tests {
         run_frame(click(minus_pos), &mut tree);
         assert_eq!(pane_decimals(&tree), Some(DATAFRAME_DEFAULT_FIXED_DECIMALS));
 
-        // Uncheck Decimals -> float_decimals returns to None (natural/raw).
-        run_frame(click(decimals_cb_pos), &mut tree);
+        // Re-check Natural -> float_decimals returns to None.
+        run_frame(click(natural_cb_pos), &mut tree);
         assert_eq!(pane_decimals(&tree), None);
 
         // Toggle Scientific checkbox in Number format.
@@ -1225,13 +1295,18 @@ mod tests {
             sci_rect.center().y,
         );
         run_frame(click(sci_cb_pos), &mut tree);
-        assert!(pane_scientific(&tree));
+        match tree.tiles.get(tile_id) {
+            Some(egui_tiles::Tile::Pane(p)) => assert!(p.properties.dataframe.float_scientific),
+            _ => panic!("pane missing"),
+        }
 
-        // Both Auto arrange checkboxes default to checked; clicking Auto Arrange applies them.
+        // Toggle both Auto arrange checkboxes and click Auto Arrange.
         let keep_pos = find_text_rect(&out, "Keep structs together").center();
         let gaps_pos = find_text_rect(&out, "Blank lines around structs").center();
         let arrange_pos = find_text_rect(&out, "Auto Arrange").center();
 
+        run_frame(click(keep_pos), &mut tree);
+        run_frame(click(gaps_pos), &mut tree);
         run_frame(click(arrange_pos), &mut tree);
 
         match tree.tiles.get(tile_id) {
@@ -1254,17 +1329,6 @@ mod tests {
                         (Some(1), Some(4), "z"),
                     ]
                 );
-            }
-            _ => panic!("pane missing"),
-        }
-
-        // Unchecking both Auto arrange checkboxes updates the properties.
-        run_frame(click(keep_pos), &mut tree);
-        run_frame(click(gaps_pos), &mut tree);
-        match tree.tiles.get(tile_id) {
-            Some(egui_tiles::Tile::Pane(p)) => {
-                assert!(!p.properties.dataframe.auto_arrange_keep_structs);
-                assert!(!p.properties.dataframe.auto_arrange_struct_gaps);
             }
             _ => panic!("pane missing"),
         }

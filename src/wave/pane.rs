@@ -140,7 +140,9 @@ impl SeriesConfig {
 
 /// Persisted configuration for a Dataframe pane.
 pub const DATAFRAME_MAX_COLUMNS: usize = 8;
-pub const DATAFRAME_MAX_FLOAT_DECIMALS: usize = 8;
+pub const DATAFRAME_MAX_FLOAT_DECIMALS: usize = 15;
+pub const DATAFRAME_DEFAULT_FIXED_DECIMALS: usize = 3;
+pub const DATAFRAME_DEFAULT_WIDTH_RATIO: [f32; 2] = [1.0, 0.5];
 pub const DATAFRAME_MIN_WIDTH_RATIO: f32 = 0.01;
 pub const DATAFRAME_MAX_WIDTH_RATIO: f32 = 999.0;
 pub const DATAFRAME_DEFAULT_REFRESH_INTERVAL_SECS: f32 = 1.0;
@@ -153,25 +155,37 @@ pub struct DataframeProperties {
     /// Number of (Variable, Value) data column pairs (1..=DATAFRAME_MAX_COLUMNS).
     pub column_count: usize,
     /// Relative width weight for each individual table column (len == 2 * column_count).
-    /// All columns start with equal weight (1.0).
+    /// Each `(Variable, Value)` pair starts with `DATAFRAME_DEFAULT_WIDTH_RATIO`.
     pub column_weights: Vec<f32>,
     /// Draft Variable:Value width ratio in Selection, applied on demand.
     pub width_ratio: [f32; 2],
     /// Auto-refresh polling interval in seconds.
     pub refresh_interval_secs: f32,
-    /// Fixed decimal places for floating-point values (`None` = automatic).
+    /// Fixed decimal places for floating-point values (`None` = natural digits).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub float_decimals: Option<usize>,
+    /// Display floating-point values in scientific notation.
+    #[serde(default)]
+    pub float_scientific: bool,
+    /// Keep members of the same struct together in one column during Auto Arrange.
+    #[serde(default)]
+    pub auto_arrange_keep_structs: bool,
+    /// Insert a blank row before and after struct groups during Auto Arrange.
+    #[serde(default)]
+    pub auto_arrange_struct_gaps: bool,
 }
 
 impl Default for DataframeProperties {
     fn default() -> Self {
         Self {
             column_count: 1,
-            column_weights: vec![1.0, 1.0],
-            width_ratio: [1.0, 1.0],
+            column_weights: DATAFRAME_DEFAULT_WIDTH_RATIO.to_vec(),
+            width_ratio: DATAFRAME_DEFAULT_WIDTH_RATIO,
             refresh_interval_secs: DATAFRAME_DEFAULT_REFRESH_INTERVAL_SECS,
             float_decimals: None,
+            float_scientific: false,
+            auto_arrange_keep_structs: false,
+            auto_arrange_struct_gaps: false,
         }
     }
 }
@@ -193,28 +207,46 @@ impl DataframeProperties {
             self.float_decimals = Some(d.min(DATAFRAME_MAX_FLOAT_DECIMALS));
         }
 
-        for r in &mut self.width_ratio {
+        for (r, default_r) in self
+            .width_ratio
+            .iter_mut()
+            .zip(DATAFRAME_DEFAULT_WIDTH_RATIO)
+        {
             if !r.is_finite() || *r <= 0.0 {
-                *r = 1.0;
+                *r = default_r;
             }
             *r = r.clamp(DATAFRAME_MIN_WIDTH_RATIO, DATAFRAME_MAX_WIDTH_RATIO);
         }
 
         let total_cols = self.column_count * 2;
-        for w in &mut self.column_weights {
+        for (idx, w) in self.column_weights.iter_mut().enumerate() {
             if !w.is_finite() || *w <= 0.0 {
-                *w = 1.0;
+                *w = self.width_ratio[idx % 2];
             }
         }
         if self.column_weights.len() > total_cols {
             self.column_weights.truncate(total_cols);
         } else if self.column_weights.len() < total_cols {
-            let avg = if self.column_weights.is_empty() {
-                1.0
+            let [var_r, val_r] = self.width_ratio;
+            let ratio_sum = (var_r + val_r).max(1e-6);
+            let complete_pairs = self.column_weights.len() / 2;
+            let pair_sum = if complete_pairs > 0 {
+                self.column_weights[..complete_pairs * 2]
+                    .iter()
+                    .sum::<f32>()
+                    / complete_pairs as f32
             } else {
-                self.column_weights.iter().sum::<f32>() / self.column_weights.len() as f32
+                ratio_sum
             };
-            self.column_weights.resize(total_cols, avg);
+            let new_var_w = (pair_sum * (var_r / ratio_sum)).max(1e-4);
+            let new_val_w = (pair_sum * (val_r / ratio_sum)).max(1e-4);
+            if self.column_weights.len() % 2 == 1 {
+                self.column_weights.push(new_val_w);
+            }
+            while self.column_weights.len() < total_cols {
+                self.column_weights.push(new_var_w);
+                self.column_weights.push(new_val_w);
+            }
         }
     }
 
@@ -353,11 +385,55 @@ impl ViewPane {
             .sort_by_key(|s| (s.table_col.unwrap_or(0), s.table_row.unwrap_or(usize::MAX)));
     }
 
+    /// Whether this Dataframe pane contains duplicate variable entries.
+    pub fn has_dataframe_duplicates(&self) -> bool {
+        let mut seen = std::collections::HashSet::with_capacity(self.series.len());
+        self.series
+            .iter()
+            .any(|s| !seen.insert(s.var_name.as_str()))
+    }
+
+    /// Remove duplicate variable entries within this Dataframe pane only,
+    /// keeping the first occurrence in reading order `(table_col, table_row)`
+    /// (preferring visible entries over hidden ones). Returns how many were removed.
+    pub fn remove_dataframe_duplicates(&mut self) -> usize {
+        let mut order: Vec<usize> = (0..self.series.len()).collect();
+        order.sort_by_key(|&idx| {
+            let s = &self.series[idx];
+            (
+                !s.visible,
+                s.table_col.unwrap_or(0),
+                s.table_row.unwrap_or(usize::MAX),
+                idx,
+            )
+        });
+
+        let mut seen = std::collections::HashSet::with_capacity(self.series.len());
+        let mut keep = vec![false; self.series.len()];
+        for idx in order {
+            if seen.insert(self.series[idx].var_name.as_str()) {
+                keep[idx] = true;
+            }
+        }
+
+        let before = self.series.len();
+        let mut idx = 0usize;
+        self.series.retain(|_| {
+            let kept = keep[idx];
+            idx += 1;
+            kept
+        });
+        before - self.series.len()
+    }
+
     /// Sort all Dataframe variables naturally by name and distribute them
-    /// evenly across the current number of data columns.
+    /// evenly across the current number of data columns, respecting the
+    /// Dataframe's Auto Arrange struct options.
     pub fn auto_arrange_dataframe(&mut self) {
         self.properties.dataframe.normalize();
         let num_cols = self.properties.dataframe.column_count;
+        let keep_structs = self.properties.dataframe.auto_arrange_keep_structs;
+        let struct_gaps = self.properties.dataframe.auto_arrange_struct_gaps;
 
         let mut visible_indices: Vec<usize> = self
             .series
@@ -372,9 +448,13 @@ impl ViewPane {
             )
         });
 
-        let total = visible_indices.len();
-        let base = total / num_cols;
-        let rem = total % num_cols;
+        struct ArrangeUnit {
+            indices: Vec<usize>,
+            struct_group: Option<usize>,
+        }
+
+        let mut units: Vec<ArrangeUnit> = Vec::new();
+        let mut next_group_id = 0usize;
         let mut cursor = 0usize;
         while cursor < visible_indices.len() {
             let prefix = struct_prefix(&self.series[visible_indices[cursor]].var_name);
@@ -462,17 +542,24 @@ impl ViewPane {
         let mut start = 0usize;
         let mut max_col_height = 0usize;
         for col in 0..num_cols {
-            let col_len = base + usize::from(col < rem);
-            for row in 0..col_len {
-                let idx = visible_indices[cursor];
-                self.series[idx].table_col = Some(col);
-                self.series[idx].table_row = Some(row);
-                cursor += 1;
+            let end = split[num_cols - col][start];
+            let mut row = 0usize;
+            for t in start..end {
+                if t > start && struct_gaps && units[t - 1].struct_group != units[t].struct_group {
+                    row += 1;
+                }
+                for &idx in &units[t].indices {
+                    self.series[idx].table_col = Some(col);
+                    self.series[idx].table_row = Some(row);
+                    row += 1;
+                }
             }
+            max_col_height = max_col_height.max(row);
+            start = end;
         }
 
         // Keep hidden entries out of the visible grid without colliding.
-        let mut hidden_row = base + usize::from(rem > 0);
+        let mut hidden_row = max_col_height;
         for s in &mut self.series {
             if !s.visible {
                 s.table_col = Some(num_cols - 1);

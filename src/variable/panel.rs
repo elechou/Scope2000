@@ -375,6 +375,19 @@ pub(crate) fn format_short_value(value: f64) -> String {
     }
 }
 
+pub(crate) fn format_scientific_short(value: f64) -> String {
+    if value == 0.0 {
+        return "0".to_owned();
+    }
+    if !value.is_finite() {
+        return value.to_string();
+    }
+    trim_float_text(format!(
+        "{value:.precision$e}",
+        precision = VALUE_SIGNIFICANT_DIGITS - 1
+    ))
+}
+
 fn parse_finite_f64(text: &str) -> Option<f64> {
     let value = text.trim().parse::<f64>().ok()?;
     value.is_finite().then_some(value)
@@ -1351,16 +1364,81 @@ fn show_picker_entry(
     }
 }
 
+/// iOS-style circular `×` button for clearing the picker search box:
+/// muted grey when disabled, bright circle with dark `×` when enabled.
+fn picker_clear_circle_button(
+    ui: &mut egui::Ui,
+    enabled: bool,
+    size: egui::Vec2,
+) -> egui::Response {
+    let enabled = enabled && ui.is_enabled();
+    let sense = if enabled {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(size, sense);
+
+    if ui.is_rect_visible(rect) {
+        let y_shift = if enabled && response.is_pointer_button_down_on() {
+            0.5
+        } else {
+            0.0
+        };
+        let center = rect.center() + egui::vec2(0.0, y_shift);
+        let radius = 7.5_f32.min(rect.width().min(rect.height()) * 0.4);
+        let (circle_fill, x_color) = if !enabled {
+            (theme::WIDGET_BG, theme::TEXT_SUBDUED.gamma_multiply(0.55))
+        } else if response.is_pointer_button_down_on() {
+            (
+                theme::mix_color(theme::TEXT_DEFAULT, theme::BG_BODY, 0.15),
+                theme::BG_BODY,
+            )
+        } else if response.hovered() {
+            (theme::TEXT_STRONG, theme::BG_BODY)
+        } else {
+            (theme::TEXT_DEFAULT, theme::BG_BODY)
+        };
+
+        let painter = ui.painter();
+        painter.circle_filled(center, radius, circle_fill);
+        let d = 3.0;
+        let stroke = egui::Stroke::new(1.6_f32, x_color);
+        painter.line_segment(
+            [center + egui::vec2(-d, -d), center + egui::vec2(d, d)],
+            stroke,
+        );
+        painter.line_segment(
+            [center + egui::vec2(d, -d), center + egui::vec2(-d, d)],
+            stroke,
+        );
+    }
+
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, "Clear search"));
+    response
+}
+
+/// Action returned by [`show_var_picker_popup`].
+pub(crate) enum VarPickerAction {
+    /// User picked a variable or struct (flattened into leaf names) for `row_index`.
+    Pick {
+        row_index: usize,
+        names: Vec<String>,
+    },
+    /// User clicked the trash button to clear the cell at `row_index`.
+    Clear { row_index: usize },
+}
+
 /// Show the shared variable picker dropdown anchored to a clicked Name cell.
-/// Returns `Some((row_index, picked_var_names))` when the user selects a variable
-/// or structure (flattened into all its leaf sub-variables).
+/// Returns a [`VarPickerAction`] when the user selects a variable/struct or clears the cell.
 pub(crate) fn show_var_picker_popup(
     ui: &egui::Ui,
     owner: &VarPickerOwner,
     inspector: &InspectorState,
     anchor: egui::Rect,
     focus_filter: bool,
-) -> Option<(usize, Vec<String>)> {
+    cell_occupied: bool,
+) -> Option<VarPickerAction> {
     let mut state = ui
         .ctx()
         .data(|data| data.get_temp::<ActiveVarPicker>(active_var_picker_id()))?;
@@ -1386,6 +1464,7 @@ pub(crate) fn show_var_picker_popup(
     let pos = var_picker_popup_pos(ui, anchor, popup_width, prev_height);
 
     let mut selected: Option<Vec<String>> = None;
+    let mut clear_cell = false;
     let resp = egui::Area::new(popup_id)
         .order(egui::Order::Foreground)
         .fixed_pos(pos)
@@ -1397,15 +1476,44 @@ pub(crate) fn show_var_picker_popup(
                 .show(ui, |ui| {
                     ui.set_width(popup_width);
 
-                    let edit_resp = ui.add_sized(
-                        egui::vec2(ui.available_width(), theme::ACTION_BUTTON_HEIGHT),
-                        egui::TextEdit::singleline(&mut state.filter)
-                            .align(egui::Align2::LEFT_CENTER)
-                            .hint_text("Search Variable Name"),
-                    );
-                    if focus_filter {
-                        edit_resp.request_focus();
-                    }
+                    let btn_size =
+                        egui::vec2(theme::ACTION_BUTTON_HEIGHT, theme::ACTION_BUTTON_HEIGHT);
+                    let gap = 4.0;
+                    let edit_w = (popup_width - btn_size.x * 2.0 - gap * 2.0).max(80.0);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = gap;
+                        let edit_resp = ui.add_sized(
+                            egui::vec2(edit_w, theme::ACTION_BUTTON_HEIGHT),
+                            egui::TextEdit::singleline(&mut state.filter)
+                                .align(egui::Align2::LEFT_CENTER)
+                                .hint_text("Search Variable Name"),
+                        );
+                        if focus_filter {
+                            edit_resp.request_focus();
+                        }
+
+                        let has_filter = !state.filter.is_empty();
+                        if picker_clear_circle_button(ui, has_filter, btn_size)
+                            .on_hover_text("Clear search")
+                            .clicked()
+                        {
+                            state.filter.clear();
+                            edit_resp.request_focus();
+                        }
+
+                        if theme::action_button_response_w(
+                            ui,
+                            ICON_TRASH,
+                            theme::RED,
+                            cell_occupied,
+                            theme::ACTION_BUTTON_HEIGHT,
+                        )
+                        .on_hover_text("Clear cell")
+                        .clicked()
+                        {
+                            clear_cell = true;
+                        }
+                    });
 
                     ui.add_space(4.0);
                     let filter = state.filter.to_lowercase();
@@ -1435,10 +1543,16 @@ pub(crate) fn show_var_picker_popup(
     ui.ctx()
         .data_mut(|data| data.insert_temp(height_id, resp.response.rect.height()));
 
+    if clear_cell {
+        let row_index = state.row_index;
+        clear_var_picker(ui.ctx());
+        return Some(VarPickerAction::Clear { row_index });
+    }
+
     if let Some(names) = selected {
         let row_index = state.row_index;
         clear_var_picker(ui.ctx());
-        return Some((row_index, names));
+        return Some(VarPickerAction::Pick { row_index, names });
     }
 
     let escape_pressed = ui.ctx().input(|i| i.key_pressed(egui::Key::Escape));
@@ -1658,7 +1772,7 @@ pub fn show_variables(
     let mut toggle_popup: Option<(usize, egui::Rect)> = None;
     let mut active_anchor: Option<egui::Rect> = None;
     let mut toggle_picker: Option<(usize, egui::Rect)> = None;
-    let mut active_picker_anchor: Option<egui::Rect> = None;
+    let mut active_picker_anchor: Option<(usize, egui::Rect)> = None;
 
     // Mark start of this section so we can scope the drop target rect.
     let section_top = ui.cursor().top();
@@ -1705,7 +1819,7 @@ pub fn show_variables(
         .header(header_h, |mut header| {
             header.col(|ui| {
                 ui.add_space(8.0);
-                ui.strong("Name");
+                ui.strong("Variable");
             });
             header.col(|ui| {
                 ui.add_space(8.0);
@@ -1751,7 +1865,7 @@ pub fn show_variables(
                         toggle_picker = Some((i, name_resp.rect));
                     }
                     if is_picker_open {
-                        active_picker_anchor = Some(name_resp.rect);
+                        active_picker_anchor = Some((i, name_resp.rect));
                     }
 
                     let mut value_btn_resp = None;
@@ -1871,7 +1985,7 @@ pub fn show_variables(
                     name_resp.context_menu(remove_menu);
                     value_resp.context_menu(remove_menu);
                 } else {
-                    // Empty row (either in between or trailing): Name cell is clickable,
+                    // Empty row (either in between or trailing): Variable cell is clickable,
                     // and the row accepts drops directly into row `i`.
                     let mut name_btn_resp = None;
                     let name_cell_resp = row
@@ -1892,7 +2006,7 @@ pub fn show_variables(
                         toggle_picker = Some((i, name_resp.rect));
                     }
                     if is_picker_open {
-                        active_picker_anchor = Some(name_resp.rect);
+                        active_picker_anchor = Some((i, name_resp.rect));
                     }
                     row.col(|ui| {
                         let _ = ui.allocate_exact_size(
@@ -2021,24 +2135,38 @@ pub fn show_variables(
         inspector.active_write_popup = None;
         active_anchor = None;
         if toggle_var_picker(ui.ctx(), VarPickerOwner::VariableController, row_idx) {
-            active_picker_anchor = Some(rect);
+            active_picker_anchor = Some((row_idx, rect));
             focus_picker_filter = true;
         } else {
             active_picker_anchor = None;
         }
     }
 
-    if let Some(anchor) = active_picker_anchor {
-        if let Some((row_idx, picked_names)) = show_var_picker_popup(
+    if let Some((picker_row, anchor)) = active_picker_anchor {
+        let cell_occupied = inspector.watch_vars.iter().any(|w| w.row == picker_row);
+        match show_var_picker_popup(
             ui,
             &VarPickerOwner::VariableController,
             inspector,
             anchor,
             focus_picker_filter,
+            cell_occupied,
         ) {
-            if apply_watch_pick(inspector, row_idx, &picked_names) {
-                watch_changed = true;
+            Some(VarPickerAction::Pick { row_index, names }) => {
+                if apply_watch_pick(inspector, row_index, &names) {
+                    watch_changed = true;
+                }
             }
+            Some(VarPickerAction::Clear { row_index }) => {
+                if let Some(pos) = inspector.watch_vars.iter().position(|w| w.row == row_index) {
+                    inspector.watch_vars.remove(pos);
+                    if inspector.active_write_popup == Some(row_index) {
+                        inspector.active_write_popup = None;
+                    }
+                    watch_changed = true;
+                }
+            }
+            None => {}
         }
     }
 
@@ -2516,8 +2644,8 @@ mod tests {
         let (full, _) = run_frame(vec![], &mut inspector);
         let value_pos = find_text_center(&full, "3").expect("value button should be visible");
         assert!(find_text_center(&full, "Write All").is_none());
-        let all_vars_pos = find_text_center(&full, "All Variables")
-            .expect("All Variables button should appear in Variable Controller");
+        let all_vars_pos = find_text_center(&full, "Full Variable List")
+            .expect("Full Variable List button should appear in Variable Controller");
 
         // Click All Variables button -> signals toggle
         let (_, panel_out) = run_frame(click_events(all_vars_pos), &mut inspector);
@@ -2566,8 +2694,12 @@ mod tests {
         let mut inspector = InspectorState::default();
         inspector.set_descriptors(["speed", "uvw.u", "uvw.v", "uvw.w"].map(param).to_vec());
 
+        let time = Cell::new(0.0_f64);
         let run_frame = |events: Vec<egui::Event>, inspector: &mut InspectorState| {
+            let now = time.get();
+            time.set(now + 0.25);
             let input = egui::RawInput {
+                time: Some(now),
                 screen_rect: Some(egui::Rect::from_min_size(
                     egui::pos2(0.0, 0.0),
                     egui::vec2(900.0, 600.0),
@@ -2589,11 +2721,11 @@ mod tests {
             (full, out.unwrap())
         };
 
-        // Initial frames: 0 populated rows + 3 empty rows
+        // Initial frames: 0 populated rows + trailing empty rows
         let _ = run_frame(vec![], &mut inspector);
         let (full, _) = run_frame(vec![], &mut inspector);
-        let name_hdr = find_text_center(&full, "Name").expect("Name header");
-        // Click first empty row right below the Name header
+        let name_hdr = find_text_center(&full, "Variable").expect("Variable header");
+        // Single-click first empty row right below the Variable header opens picker
         let empty_row_0 = egui::pos2(name_hdr.x, name_hdr.y + 24.0);
         let (_, _) = run_frame(click_events(empty_row_0), &mut inspector);
         let (full, _) = run_frame(vec![], &mut inspector);
@@ -2631,6 +2763,156 @@ mod tests {
 
         // Picking an already-watched variable ("speed") into another row (row 2) is allowed.
         assert!(apply_watch_pick(&mut inspector, 2, &["speed".into()]));
+        assert_eq!(
+            inspector
+                .watch_vars
+                .iter()
+                .map(|w| (w.row, w.var_name.as_str()))
+                .collect::<Vec<_>>(),
+            vec![
+                (0, "speed"),
+                (2, "speed"),
+                (4, "uvw.u"),
+                (5, "uvw.v"),
+                (6, "uvw.w")
+            ]
+        );
+
+        // Open picker on populated row 0 ("speed"), type a filter,
+        // clear it with the circular X, then clear the cell with the red trash button.
+        let _ = run_frame(vec![], &mut inspector);
+        let (_, _) = run_frame(click_events(empty_row_0), &mut inspector);
+        let (full, _) = run_frame(vec![egui::Event::Text("uvw".into())], &mut inspector);
+        let cur_filter = ctx
+            .data(|d| d.get_temp::<ActiveVarPicker>(active_var_picker_id()))
+            .map(|p| p.filter)
+            .unwrap_or_default();
+        assert_eq!(
+            cur_filter, "uvw",
+            "search input should be focused and receive text"
+        );
+        // Filter hides "speed" from picker list while keeping "uvw".
+        assert!(find_text_center(&full, "uvw").is_some());
+        let circles: Vec<_> = full
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Circle(c) => Some((c.center, c.radius, c.fill)),
+                _ => None,
+            })
+            .collect();
+        let clear_circle_pos = circles
+            .iter()
+            .find_map(|&(center, _, fill)| (fill == theme::TEXT_DEFAULT).then_some(center))
+            .unwrap_or_else(|| panic!("no bright circular X button; circles={circles:?}"));
+        let _ = run_frame(click_events(clear_circle_pos), &mut inspector);
+        let (full, _) = run_frame(vec![], &mut inspector);
+        // After clicking circular X, filter is cleared (circle turns muted grey) and popup stays open.
+        assert!(is_var_picker_open(
+            &ctx,
+            &VarPickerOwner::VariableController,
+            0
+        ));
+        let filter_after_clear = ctx
+            .data(|d| d.get_temp::<ActiveVarPicker>(active_var_picker_id()))
+            .map(|p| p.filter)
+            .unwrap_or_default();
+        assert!(filter_after_clear.is_empty());
+        assert!(
+            full.shapes
+                .iter()
+                .any(|s| matches!(&s.shape, egui::Shape::Circle(c) if c.fill == theme::WIDGET_BG)),
+            "circular X button should turn grey when search filter is empty"
+        );
+        assert!(find_text_center(&full, "uvw").is_some());
+
+        let trash_btn = find_text_center(&full, ICON_TRASH).expect("trash button in picker");
+        assert!(
+            full.shapes.iter().any(|s| matches!(
+                &s.shape,
+                egui::Shape::Rect(r) if r.fill == theme::RED && r.rect.contains(trash_btn)
+            )),
+            "trash button should have red background when cell is occupied"
+        );
+        let (_, panel_out) = run_frame(click_events(trash_btn), &mut inspector);
+        assert!(panel_out.watch_changed);
+        assert!(!is_var_picker_open(
+            &ctx,
+            &VarPickerOwner::VariableController,
+            0
+        ));
+        assert_eq!(
+            inspector
+                .watch_vars
+                .iter()
+                .map(|w| (w.row, w.var_name.as_str()))
+                .collect::<Vec<_>>(),
+            vec![(4, "uvw.u"), (5, "uvw.v"), (6, "uvw.w")]
+        );
+    }
+
+    #[test]
+    fn name_cell_picker_delete_key_clears_occupied_cell() {
+        let ctx = egui::Context::default();
+        let mut inspector = InspectorState::default();
+        let vars = vec![param("alpha"), param("beta")];
+        inspector.set_descriptors(vars);
+        apply_watch_pick(&mut inspector, 0, &["alpha".into()]);
+        apply_watch_pick(&mut inspector, 2, &["beta".into()]);
+
+        let key_press = |key| {
+            vec![egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }]
+        };
+
+        let run_frame = panel_runner(&ctx);
+        let _ = run_frame(vec![], &mut inspector);
+        let (full, _) = run_frame(vec![], &mut inspector);
+        let alpha_pos = find_text_center(&full, "alpha").expect("alpha cell");
+
+        // Open picker on row 0 ("alpha") and press Delete -> clears row 0 and closes picker.
+        let _ = run_frame(click_events(alpha_pos), &mut inspector);
+        assert!(is_var_picker_open(
+            &ctx,
+            &VarPickerOwner::VariableController,
+            0
+        ));
+        let (_, panel_out) = run_frame(key_press(egui::Key::Delete), &mut inspector);
+        assert!(panel_out.watch_changed);
+        assert!(!is_var_picker_open(
+            &ctx,
+            &VarPickerOwner::VariableController,
+            0
+        ));
+        assert_eq!(
+            inspector
+                .watch_vars
+                .iter()
+                .map(|w| (w.row, w.var_name.as_str()))
+                .collect::<Vec<_>>(),
+            vec![(2, "beta")]
+        );
+
+        // Open picker on now-empty row 0 and press Delete -> closes picker, other rows untouched.
+        let _ = run_frame(vec![], &mut inspector);
+        let _ = run_frame(click_events(alpha_pos), &mut inspector);
+        assert!(is_var_picker_open(
+            &ctx,
+            &VarPickerOwner::VariableController,
+            0
+        ));
+        let (_, panel_out) = run_frame(key_press(egui::Key::Delete), &mut inspector);
+        assert!(!panel_out.watch_changed);
+        assert!(!is_var_picker_open(
+            &ctx,
+            &VarPickerOwner::VariableController,
+            0
+        ));
         assert_eq!(
             inspector
                 .watch_vars

@@ -894,16 +894,52 @@ pub fn action_button_w(
     action_button_response_w(ui, text, color, enabled, width).clicked()
 }
 
-/// Small button with an SVG icon and fixed width.
+/// Action-styled button with an SVG icon and fixed width (matches `action_button_w` with `WIDGET_BG`).
 pub fn icon_button(ui: &mut egui::Ui, icon_uri: &str, text: &str, width: f32) -> egui::Response {
-    let button = egui::Button::image_and_text(
+    let enabled = ui.is_enabled();
+    let sense = if enabled {
+        egui::Sense::click()
+    } else {
+        egui::Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(width, ACTION_BUTTON_HEIGHT), sense);
+
+    if ui.is_rect_visible(rect) {
+        let fill = interactive_button_fill(WIDGET_BG, enabled, &response);
+        ui.painter()
+            .rect_filled(rect, egui::CornerRadius::same(6), fill);
+
+        let text_color = action_text_color(WIDGET_BG, enabled, &response);
+        let font_id = egui::TextStyle::Button.resolve(ui.style());
+        let galley = ui
+            .painter()
+            .layout_no_wrap(text.to_owned(), font_id, text_color);
+        let gap = 4.0;
+        let total_w = ICON_SIZE.x + gap + galley.size().x;
+        let y_shift = if enabled && response.is_pointer_button_down_on() {
+            0.5
+        } else {
+            0.0
+        };
+        let start_x = rect.center().x - total_w * 0.5;
+        let center_y = rect.center().y + y_shift;
+
+        let icon_rect =
+            egui::Rect::from_min_size(egui::pos2(start_x, center_y - ICON_SIZE.y * 0.5), ICON_SIZE);
         egui::Image::new(icon_uri)
             .fit_to_exact_size(ICON_SIZE)
-            .tint(TEXT_DEFAULT),
-        text,
-    )
-    .min_size(egui::vec2(width, 0.0));
-    ui.add(button)
+            .tint(text_color)
+            .paint_at(ui, icon_rect);
+
+        let text_pos = egui::pos2(
+            start_x + ICON_SIZE.x + gap,
+            center_y - galley.size().y * 0.5,
+        );
+        ui.painter().galley(text_pos, galley, text_color);
+    }
+
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, text));
+    response
 }
 
 /// Side panel frame (no separator, body bg).

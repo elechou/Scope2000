@@ -193,10 +193,12 @@ pub fn show_blueprint(
                 let desired = egui::vec2(ui.available_width(), 24.0);
                 let (rect, resp) = ui.allocate_exact_size(desired, egui::Sense::click_and_drag());
 
+                let show_children = v.pane_kind != PaneKind::Dataframe;
                 let collapse_id = ui.make_persistent_id(("bp_open", id));
-                let mut open = ui.data(|d| d.get_temp::<bool>(collapse_id).unwrap_or(true));
+                let mut open =
+                    show_children && ui.data(|d| d.get_temp::<bool>(collapse_id).unwrap_or(true));
 
-                if resp.double_clicked() {
+                if show_children && resp.double_clicked() {
                     open = !open;
                     ui.data_mut(|d| d.insert_temp(collapse_id, open));
                 }
@@ -804,8 +806,12 @@ pub fn show_blueprint(
                 let Some(var_name) = var_name else { continue };
 
                 // Check destination for duplicate BEFORE removing from source
+                // (Dataframes allow duplicate variables).
                 let is_dup = vp.tree.tiles.get(to_tile).is_some_and(|t| match t {
-                    egui_tiles::Tile::Pane(p) => p.series.iter().any(|s| s.var_name == var_name),
+                    egui_tiles::Tile::Pane(p) => {
+                        p.kind != PaneKind::Dataframe
+                            && p.series.iter().any(|s| s.var_name == var_name)
+                    }
                     _ => false,
                 });
                 if is_dup {
@@ -855,6 +861,11 @@ pub fn show_blueprint(
                         }
                     }
                     if let Some(egui_tiles::Tile::Pane(dst)) = vp.tree.tiles.get_mut(to_tile) {
+                        let mut series_cfg = series_cfg;
+                        if dst.kind == PaneKind::Dataframe {
+                            series_cfg.table_col = None;
+                            series_cfg.table_row = None;
+                        }
                         let at = to_idx.min(dst.series.len());
                         dst.series.insert(at, series_cfg);
                     }
