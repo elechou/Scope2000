@@ -385,18 +385,82 @@ pub fn panel_resize_dragged(parent: &egui::Ui, salt: &str) -> bool {
         .is_some_and(|response| response.dragged())
 }
 
-/// Pre-advance the expansion animation for an egui `Panel` at 2x speed.
-/// Call this on the panel's parent `Ui` just before
-/// `Panel::...show_collapsible(...)` — egui's
-/// internal `animate_bool_responsive` will then see ~zero elapsed time
-/// and leave our advanced value alone. Hovers and other animations keep
-/// the default `animation_time`.
+/// Pre-advance the expansion animation for an egui `Panel` at
+/// [`PANEL_ANIMATION_TIME`]. Call this on the panel's parent `Ui` just before
+/// `Panel::...show_collapsible(...)` — egui's internal `animate_bool_responsive`
+/// will then see ~zero elapsed time and leave our advanced value alone. Hovers
+/// and other animations keep the default `animation_time`.
 pub fn pretick_panel_animation(parent: &egui::Ui, salt: &str, is_expanded: bool) {
     parent.ctx().animate_bool_with_time(
         panel_id(parent, salt).with("animation"),
         is_expanded,
-        FAST_ANIMATION_TIME,
+        PANEL_ANIMATION_TIME,
     );
+}
+
+/// Edge of a resizable collapsible side panel.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SidePanelEdge {
+    Left,
+    Right,
+}
+
+/// Overrides egui's built-in drag-to-collapse threshold (which defaults to the
+/// panel's `min_size`) so the user must drag further inward before collapsing.
+/// Double-clicking the resize handle still collapses immediately.
+pub struct SidePanelCollapseGuard {
+    edge: SidePanelEdge,
+    fixed_edge_pos: f32,
+    was_expanded: bool,
+    prev_resize: Option<egui::Response>,
+}
+
+impl SidePanelCollapseGuard {
+    /// Capture the panel's fixed edge and previous-frame resize response right
+    /// before calling `egui::Panel::...show_collapsible`.
+    pub fn begin(parent: &egui::Ui, salt: &str, edge: SidePanelEdge, was_expanded: bool) -> Self {
+        let available = parent.available_rect_before_wrap();
+        let fixed_edge_pos = match edge {
+            SidePanelEdge::Left => available.left(),
+            SidePanelEdge::Right => available.right(),
+        };
+        let prev_resize = parent
+            .ctx()
+            .read_response(panel_id(parent, salt).with("__resize"));
+        Self {
+            edge,
+            fixed_edge_pos,
+            was_expanded,
+            prev_resize,
+        }
+    }
+
+    /// Reject drag-to-collapse unless the pointer was dragged inward past
+    /// `collapse_threshold` from the panel's fixed edge.
+    pub fn finish(self, show: &mut bool, collapse_threshold: f32) {
+        if !self.was_expanded || *show {
+            return;
+        }
+        let Some(resize_response) = self.prev_resize else {
+            return;
+        };
+        if resize_response.double_clicked() {
+            return;
+        }
+        if !(resize_response.dragged() || resize_response.drag_stopped()) {
+            return;
+        }
+        let Some(pointer) = resize_response.interact_pointer_pos() else {
+            return;
+        };
+        let raw_outer_size = match self.edge {
+            SidePanelEdge::Left => pointer.x - self.fixed_edge_pos,
+            SidePanelEdge::Right => self.fixed_edge_pos - pointer.x,
+        };
+        if raw_outer_size >= collapse_threshold {
+            *show = true;
+        }
+    }
 }
 
 // ---- Helper widgets ----
@@ -559,17 +623,9 @@ pub fn system_section_header(
                 paint_system_header_cpu(&painter, paint_rect, phase, accent);
             }
 
-        if gpu_ready {
-            paint_running_header_gpu(ui, paint_rect, phase);
-        } else {
-            let mut painter = ui.painter().clone();
-            painter.set_clip_rect(paint_rect);
-            paint_running_header_cpu(&painter, paint_rect, phase);
+            let painter = ui.painter().with_clip_rect(clip_rect);
+            paint_section_header_title(ui, &painter, paint_rect, title, TEXT_STRONG, true);
         }
-
-        let mut painter = ui.painter().clone();
-        painter.set_clip_rect(paint_rect);
-        paint_section_header_title(ui, &painter, paint_rect, title, TEXT_STRONG, true);
     }
 
     response

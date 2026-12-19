@@ -543,6 +543,12 @@ impl eframe::App for ScopeApp {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.render_ui(ui);
+    }
+}
+
+impl ScopeApp {
+    fn render_ui(&mut self, ui: &mut egui::Ui) {
         self.poll_events();
         self.service_sequencer(ui.ctx());
         let next_watch_read = self.poll_watch_reads();
@@ -867,6 +873,12 @@ impl ScopeApp {
 
     fn show_selection_side_panel(&mut self, ui: &mut egui::Ui) {
         theme::pretick_panel_animation(ui, "selection_panel", self.ui.show_selection_panel);
+        let collapse_guard = theme::SidePanelCollapseGuard::begin(
+            ui,
+            "selection_panel",
+            theme::SidePanelEdge::Right,
+            self.ui.show_selection_panel,
+        );
         let mut show_selection = self.ui.show_selection_panel;
         egui::Panel::right("selection_panel")
             .resizable(true)
@@ -895,6 +907,7 @@ impl ScopeApp {
                     can_edit_variable_refs,
                 );
             });
+        collapse_guard.finish(&mut show_selection, SELECTION_PANEL_MIN_WIDTH * 0.5);
         self.ui.show_selection_panel = show_selection;
     }
 }
@@ -951,5 +964,523 @@ impl ScopeApp {
             number += 1;
         }
         number
+    }
+}
+
+#[cfg(test)]
+pub(in crate::app) mod test_support {
+    use std::thread;
+
+    use super::state::{PROJECT_MANAGER_SPLIT_DEFAULT, UNTITLED_PROJECT, UnresolvedRefs};
+    use super::*;
+    use crate::source::{
+        CAP_CAPTURE_FORCE, CAP_NATIVE_BLOCK, CAP_PRE_TRIGGER, CAP_SCOPE_CAPTURE, DeviceInfo,
+        MCU_MODEL_F28379D, SourceCommand, SourceEvent, VarDescriptor, VarRef, VarType,
+    };
+    use crate::wave::AcquisitionSettings;
+
+    pub struct TestHarness {
+        pub app: ScopeApp,
+        pub commands: mpsc::Receiver<SourceCommand>,
+        pub events: mpsc::Sender<SourceEvent>,
+    }
+
+    pub fn descriptor(name: &str) -> VarDescriptor {
+        VarDescriptor {
+            name: name.to_owned(),
+            var: VarRef {
+                addr: 0x1000,
+                ty: VarType::F32,
+            },
+            kind: 0x0002,
+            prescaler: 1,
+        }
+    }
+
+    fn device_info() -> DeviceInfo {
+        DeviceInfo {
+            protocol_version: 11,
+            contract_version: 20,
+            build_hash: 0x1234_5678,
+            descriptor_count: 1,
+            firmware_name: "viewer2000-test".to_owned(),
+            tick_hz: 20_000,
+            capabilities: CAP_CAL
+                | CAP_SCOPE_CAPTURE
+                | CAP_PRE_TRIGGER
+                | CAP_NATIVE_BLOCK
+                | CAP_CAPTURE_FORCE,
+            project_name: UNTITLED_PROJECT.to_owned(),
+            build_time_utc: 0,
+            mcu_model: MCU_MODEL_F28379D,
+            scope_max_ch: 32,
+            scope_block_ticks: 7,
+            scope_ring_words: 0xF838,
+        }
+    }
+
+    /// An app connected to a Viewer2000 device that never answers by itself.
+    pub fn test_harness(trigger_source: Option<&str>) -> TestHarness {
+        let (command_tx, commands) = mpsc::channel();
+        let (events, event_rx) = mpsc::channel();
+        let source = SourceHandle::new(command_tx, event_rx, thread::spawn(|| {}));
+        let mut inspector = InspectorState::default();
+        inspector.set_descriptors(vec![descriptor("signal")]);
+
+        let mut viewport = crate::app::state::ViewportState::new();
+        let tile_ids: Vec<_> = viewport.tree.tiles.tile_ids().collect();
+        for tile_id in tile_ids {
+            let Some(egui_tiles::Tile::Pane(pane)) = viewport.tree.tiles.get_mut(tile_id) else {
+                continue;
+            };
+            if pane.kind == PaneKind::TimeSeries {
+                pane.add_series("signal".to_owned(), egui::Color32::WHITE);
+                break;
+            }
+        }
+
+        let settings = AcquisitionSettings {
+            trigger_source: trigger_source.map(str::to_owned),
+            ..AcquisitionSettings::default()
+        };
+        let now = Instant::now();
+        let app = ScopeApp {
+            hardware: crate::app::state::HardwareState {
+                connected: true,
+                info: Some(device_info()),
+                ..crate::app::state::HardwareState::default()
+            },
+            calibration: CalibrationState::new(),
+            source,
+            inspector,
+            viewport,
+            wave: WaveState {
+                settings: settings.clone(),
+                settings_snapshot: settings,
+                ..WaveState::default()
+            },
+            plot_data: PlotData::new(PLOT_MAX_POINTS),
+            csv: CsvState::default(),
+            log: Default::default(),
+            ui: UiState::default(),
+            system_header_gpu_ready: false,
+            config: AppConfig::default(),
+            workspace: WorkspaceState::default(),
+            project: ProjectContext {
+                registry: Default::default(),
+                active_name: None,
+                local: None,
+                unresolved: UnresolvedRefs::default(),
+                show_missing: false,
+                show_migration: false,
+                show_project_manager: false,
+                project_search: String::new(),
+                project_manager_split: PROJECT_MANAGER_SPLIT_DEFAULT,
+            },
+            project_scan: None,
+            project_metadata_scan: None,
+            local_report_path: None,
+            project_candidates: Vec::new(),
+            project_index_target: None,
+            pending_rebind: None,
+            pending_delete_project: None,
+            update_check: UpdateCheckState::default(),
+            update_check_rx: None,
+            watch_reads: WatchReads::default(),
+            next_dc_voltage_read: now,
+            next_metadata_refresh: now,
+            workspace_watch_restored: false,
+            descriptor_catalog_ready: true,
+            workspace_autosave: WorkspaceAutosaveState::new(),
+            sequencer: Default::default(),
+            python: crate::python::env::PythonRuntime::new(
+                std::env::temp_dir().join("scope2000_test_python_env"),
+                std::sync::Arc::new(|| {}),
+            ),
+        };
+
+        TestHarness {
+            app,
+            commands,
+            events,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn variable_list_opens_centered() {
+        let ctx = egui::Context::default();
+        theme::setup_fonts_and_icons(&ctx);
+        theme::apply_theme(&ctx);
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1280.0, 800.0));
+        let inspector = InspectorState::default();
+        let mut open = true;
+        let mut filter = String::new();
+        let mut rect = None;
+
+        for _ in 0..3 {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                rect = variable_list_window(
+                    ui.ctx(),
+                    &mut open,
+                    &inspector,
+                    &[],
+                    &mut filter,
+                    VariableListPermissions {
+                        edit_refs: true,
+                        clear_dangling: true,
+                    },
+                )
+                .0;
+            });
+            out.textures_delta.clear();
+        }
+
+        let rect = rect.expect("Variable List window rect");
+        assert!(
+            (rect.width() - 500.0).abs() <= 2.0,
+            "expected Variable List default width ~500.0, got {}",
+            rect.width()
+        );
+        let delta = rect.center() - screen.center();
+        assert!(
+            delta.x.abs() <= 1.0 && delta.y.abs() <= 1.0,
+            "expected centered near {:?}, got rect {:?} (center {:?})",
+            screen.center(),
+            rect,
+            rect.center()
+        );
+    }
+
+    #[test]
+    fn system_panel_is_fixed_and_left_toggle_collapses_wave_panel() {
+        let mut app = test_support::test_harness(None).app;
+
+        let ctx = egui::Context::default();
+        theme::setup_fonts_and_icons(&ctx);
+        theme::apply_theme(&ctx);
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1600.0, 900.0));
+        let mut time = 0.0;
+
+        let mut run_frame = |app: &mut ScopeApp, dt: f64, events: Vec<egui::Event>| {
+            time += dt;
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            let mut system_panel_id = None;
+            let mut data_panel_id = None;
+            let mut out = ctx.run_ui(input, |ui| {
+                system_panel_id = Some(theme::panel_id(ui, "system_panel"));
+                data_panel_id = Some(theme::panel_id(ui, "data_panel"));
+                app.render_ui(ui);
+            });
+            out.textures_delta.clear();
+            (out, system_panel_id.unwrap(), data_panel_id.unwrap())
+        };
+
+        // Initial settled frames: Project panel is 300px wide, Wave panel is expanded.
+        let (mut out, mut project_id, mut data_id) = run_frame(&mut app, 0.5, vec![]);
+        for _ in 0..3 {
+            let res = run_frame(&mut app, 0.5, vec![]);
+            out = res.0;
+            project_id = res.1;
+            data_id = res.2;
+        }
+
+        let project_state = egui::containers::panel::PanelState::load(&ctx, project_id)
+            .expect("project_panel state");
+        assert!(
+            (project_state.outer_rect.width() - 300.0).abs() <= 0.5,
+            "expected project_panel width 300.0, got {}",
+            project_state.outer_rect.width()
+        );
+        let data_state =
+            egui::containers::panel::PanelState::load(&ctx, data_id).expect("data_panel state");
+        assert!(
+            data_state.outer_rect.width() >= 250.0,
+            "expected expanded data_panel width >= 250, got {}",
+            data_state.outer_rect.width()
+        );
+        assert!(app.ui.show_wave_panel);
+
+        // Locate the leftmost dock toggle button ("\u{F10AA}") in the top-right menu bar.
+        let toggle_center = out
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) if text.galley.text() == "\u{F10AA}" => {
+                    Some(clipped.shape.visual_bounding_rect().center())
+                }
+                _ => None,
+            })
+            .next()
+            .expect("Wave panel dock toggle glyph in menu bar");
+
+        // Click the toggle button with short frame steps so we exercise mid-slide frames.
+        let _ = run_frame(
+            &mut app,
+            0.01,
+            vec![
+                egui::Event::PointerMoved(toggle_center),
+                egui::Event::PointerButton {
+                    pos: toggle_center,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        let _ = run_frame(
+            &mut app,
+            0.01,
+            vec![
+                egui::Event::PointerMoved(toggle_center),
+                egui::Event::PointerButton {
+                    pos: toggle_center,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+
+        assert!(
+            !app.ui.show_wave_panel,
+            "clicking left dock toggle should hide Wave panel"
+        );
+
+        // Step through the collapse animation: Wave section headers must never
+        // have a clip rect extending over the Project panel (x < 300).
+        let wave_headers = ["Wave", "CSV Export", "Wave Layout"];
+        let mut saw_mid_slide = false;
+        for _ in 0..8 {
+            let (frame_out, _, _) = run_frame(&mut app, 0.01, vec![]);
+            for clipped in &frame_out.shapes {
+                if let egui::Shape::Text(text) = &clipped.shape
+                    && wave_headers.contains(&text.galley.text())
+                {
+                    if clipped.shape.visual_bounding_rect().min.x < 300.0 {
+                        saw_mid_slide = true;
+                    }
+                    assert!(
+                        clipped.clip_rect.min.x >= 299.5,
+                        "section header {:?} leaked into project_panel: clip_rect={:?}, text_rect={:?}",
+                        text.galley.text(),
+                        clipped.clip_rect,
+                        clipped.shape.visual_bounding_rect(),
+                    );
+                }
+            }
+        }
+        assert!(
+            saw_mid_slide,
+            "test should exercise at least one mid-slide animation frame"
+        );
+
+        // Advance past the collapse animation and verify Project stays 300px while Wave text is gone.
+        let mut collapsed_out = None;
+        for _ in 0..4 {
+            let (frame_out, _, _) = run_frame(&mut app, 0.5, vec![]);
+            collapsed_out = Some(frame_out);
+        }
+        let collapsed_out = collapsed_out.unwrap();
+
+        let project_state_after = egui::containers::panel::PanelState::load(&ctx, project_id)
+            .expect("project_panel state after toggle");
+        assert!(
+            (project_state_after.outer_rect.width() - 300.0).abs() <= 0.5,
+            "project_panel should stay fixed at 300.0, got {}",
+            project_state_after.outer_rect.width()
+        );
+        let has_wave_header = collapsed_out.shapes.iter().any(|clipped| {
+            matches!(&clipped.shape, egui::Shape::Text(text) if text.galley.text() == "Wave")
+        });
+        assert!(
+            !has_wave_header,
+            "Wave panel contents should be hidden after collapsing"
+        );
+        let has_controller_header = collapsed_out.shapes.iter().any(|clipped| {
+            matches!(&clipped.shape, egui::Shape::Text(text) if text.galley.text() == "Variable Controller")
+        });
+        assert!(
+            has_controller_header,
+            "System panel should remain visible after collapsing Wave panel"
+        );
+    }
+
+    #[test]
+    fn side_panel_drag_to_collapse_requires_half_min_width_and_uses_slower_animation() {
+        let mut app = test_support::test_harness(None).app;
+
+        let ctx = egui::Context::default();
+        theme::setup_fonts_and_icons(&ctx);
+        theme::apply_theme(&ctx);
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1600.0, 900.0));
+        let mut time = 0.0;
+
+        let mut run_frame = |app: &mut ScopeApp, dt: f64, events: Vec<egui::Event>| {
+            time += dt;
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            let mut data_panel_id = None;
+            let mut selection_panel_id = None;
+            let mut out = ctx.run_ui(input, |ui| {
+                data_panel_id = Some(theme::panel_id(ui, "data_panel"));
+                selection_panel_id = Some(theme::panel_id(ui, "selection_panel"));
+                app.render_ui(ui);
+            });
+            out.textures_delta.clear();
+            (out, data_panel_id.unwrap(), selection_panel_id.unwrap())
+        };
+
+        let (_, mut data_id, mut selection_id) = run_frame(&mut app, 0.5, vec![]);
+        for _ in 0..3 {
+            let res = run_frame(&mut app, 0.5, vec![]);
+            data_id = res.1;
+            selection_id = res.2;
+        }
+
+        type Frame<'a> = &'a mut dyn FnMut(
+            &mut ScopeApp,
+            f64,
+            Vec<egui::Event>,
+        ) -> (egui::FullOutput, egui::Id, egui::Id);
+        let drag_edge = |app: &mut ScopeApp, run: Frame<'_>, start: egui::Pos2, end: egui::Pos2| {
+            let _ = run(app, 0.016, vec![egui::Event::PointerMoved(start)]);
+            let _ = run(
+                app,
+                0.016,
+                vec![
+                    egui::Event::PointerMoved(start),
+                    egui::Event::PointerButton {
+                        pos: start,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+            for _ in 0..3 {
+                let _ = run(app, 0.016, vec![egui::Event::PointerMoved(end)]);
+            }
+            let _ = run(
+                app,
+                0.016,
+                vec![
+                    egui::Event::PointerMoved(end),
+                    egui::Event::PointerButton {
+                        pos: end,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ],
+            );
+            // Extra idle frames to catch any 1-frame-delayed collapse after release.
+            for _ in 0..3 {
+                let _ = run(app, 0.016, vec![]);
+            }
+        };
+
+        // 1. Wave (left) panel: fixed edge x=300, min_width=250 -> threshold=125 (x=425).
+        let data_rect = egui::containers::panel::PanelState::load(&ctx, data_id)
+            .unwrap()
+            .outer_rect;
+        let data_edge = egui::pos2(data_rect.right() - 2.0, 400.0);
+        // Dragging to raw width 160 (x=460, past min_width 250 but above 125) must NOT collapse.
+        drag_edge(
+            &mut app,
+            &mut run_frame,
+            data_edge,
+            egui::pos2(460.0, 400.0),
+        );
+        assert!(
+            app.ui.show_wave_panel,
+            "Wave panel should stay open when dragged to width 160 (>= 125)"
+        );
+
+        // Dragging past half (raw width 110, x=410 < 425) MUST collapse.
+        let data_rect = egui::containers::panel::PanelState::load(&ctx, data_id)
+            .unwrap()
+            .outer_rect;
+        let data_edge = egui::pos2(data_rect.right() - 2.0, 400.0);
+        drag_edge(
+            &mut app,
+            &mut run_frame,
+            data_edge,
+            egui::pos2(410.0, 400.0),
+        );
+        assert!(
+            !app.ui.show_wave_panel,
+            "Wave panel should collapse when dragged to width 110 (< 125)"
+        );
+
+        // 2. Selection (right) panel: fixed edge x=1600, min_width=250 -> threshold=125 (x=1475).
+        let sel_rect = egui::containers::panel::PanelState::load(&ctx, selection_id)
+            .unwrap()
+            .outer_rect;
+        let sel_edge = egui::pos2(sel_rect.left() + 2.0, 400.0);
+        // Dragging to raw width 160 (x=1440) must NOT collapse.
+        drag_edge(
+            &mut app,
+            &mut run_frame,
+            sel_edge,
+            egui::pos2(1440.0, 400.0),
+        );
+        assert!(
+            app.ui.show_selection_panel,
+            "Selection panel should stay open when dragged to width 160 (>= 125)"
+        );
+
+        // Dragging past half (raw width 110, x=1490 > 1475) MUST collapse.
+        let sel_rect = egui::containers::panel::PanelState::load(&ctx, selection_id)
+            .unwrap()
+            .outer_rect;
+        let sel_edge = egui::pos2(sel_rect.left() + 2.0, 400.0);
+        drag_edge(
+            &mut app,
+            &mut run_frame,
+            sel_edge,
+            egui::pos2(1490.0, 400.0),
+        );
+        assert!(
+            !app.ui.show_selection_panel,
+            "Selection panel should collapse when dragged to width 110 (< 125)"
+        );
+
+        // 3. Verify 1.5x animation duration (0.075s): still animating at 0.055s, done past 0.075s.
+        assert!((theme::PANEL_ANIMATION_TIME - 0.075).abs() < 1e-6);
+        for _ in 0..4 {
+            let _ = run_frame(&mut app, 0.5, vec![]);
+        }
+        app.ui.show_wave_panel = true;
+        // First frame seeds transition; advance 0.055s in small steps (< 0.075s).
+        let _ = run_frame(&mut app, 0.005, vec![]);
+        let _ = run_frame(&mut app, 0.025, vec![]);
+        let _ = run_frame(&mut app, 0.025, vec![]);
+        let mid_anim = ctx.animate_bool_with_time(
+            data_id.with("animation"),
+            true,
+            theme::PANEL_ANIMATION_TIME,
+        );
+        assert!(
+            mid_anim > 0.0 && mid_anim < 1.0,
+            "expected animation still in progress at 0.055s (duration 0.075s), got {mid_anim}"
+        );
     }
 }

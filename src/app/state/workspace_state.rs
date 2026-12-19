@@ -178,7 +178,7 @@ pub(crate) struct LayoutState {
     pub tree_json: Option<String>,
     pub blueprint_order: Vec<u64>,
     pub varmap_continuous_refresh: bool,
-    pub show_system_panel: bool,
+    pub show_wave_panel: bool,
     pub show_console_panel: bool,
     pub show_selection_panel: bool,
     pub data_panel_width: Option<f32>,
@@ -196,7 +196,7 @@ impl Default for LayoutState {
             tree_json: None,
             blueprint_order: Vec::new(),
             varmap_continuous_refresh: true,
-            show_system_panel: true,
+            show_wave_panel: true,
             show_console_panel: false,
             show_selection_panel: true,
             data_panel_width: None,
@@ -333,9 +333,62 @@ varmap_split = 0.42
         )
         .unwrap();
 
-        assert!(workspace.layout.show_system_panel);
+        assert!(workspace.layout.show_wave_panel);
         assert!(!workspace.layout.show_console_panel);
         assert!(workspace.layout.show_selection_panel);
+    }
+
+    #[test]
+    fn workspace_persists_wave_panel_visibility_and_ignores_the_old_system_toggle() {
+        let workspace: WorkspaceState =
+            toml::from_str("[layout]\nshow_wave_panel = false").unwrap();
+        assert!(!workspace.layout.show_wave_panel);
+        assert!(
+            toml::to_string(&workspace)
+                .unwrap()
+                .contains("show_wave_panel = false")
+        );
+
+        let old: WorkspaceState = toml::from_str("[layout]\nshow_system_panel = false").unwrap();
+        assert!(old.layout.show_wave_panel);
+    }
+
+    #[test]
+    fn old_watch_refs_default_to_empty_write_history() {
+        let workspace: WorkspaceState = toml::from_str(
+            "[[watch]]\nvar_name = \"speed\"\nwrite_buf = \"12.5\"\nwrite_selected = true",
+        )
+        .unwrap();
+        assert_eq!(workspace.watch[0].var_name, "speed");
+        assert_eq!(workspace.watch[0].row, None);
+        assert!(workspace.watch[0].write_history.is_empty());
+    }
+
+    #[test]
+    fn workspace_watch_refs_preserve_rows_and_write_history() {
+        let workspace: WorkspaceState = toml::from_str(
+            "[[watch]]\nvar_name = \"speed\"\nrow = 5\nwrite_history = [\"12.5\", \"0\"]",
+        )
+        .unwrap();
+        let restored: WorkspaceState =
+            toml::from_str(&toml::to_string_pretty(&workspace).unwrap()).unwrap();
+        assert_eq!(restored.watch, workspace.watch);
+        assert_eq!(restored.watch[0].row, Some(5));
+        assert_eq!(restored.watch[0].write_history, ["12.5", "0"]);
+    }
+
+    #[test]
+    fn csv_export_modes_default_unchecked_and_persist() {
+        let old: WorkspaceState =
+            toml::from_str("[csv_export]\nsave_with_screenshot = true").unwrap();
+        assert!(old.csv_export.save_with_screenshot);
+        assert!(!old.csv_export.only_dataframes);
+        assert!(!old.csv_export.only_wave);
+
+        let configured: WorkspaceState =
+            toml::from_str("[csv_export]\nonly_dataframes = true").unwrap();
+        assert!(configured.csv_export.only_dataframes);
+        assert!(!configured.csv_export.only_wave);
     }
 
     #[test]

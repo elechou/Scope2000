@@ -47,7 +47,7 @@ impl ScopeApp {
             .collect();
 
         self.ui.varmap_continuous_refresh = workspace.layout.varmap_continuous_refresh;
-        self.ui.show_system_panel = workspace.layout.show_system_panel;
+        self.ui.show_wave_panel = workspace.layout.show_wave_panel;
         self.ui.show_console_panel = workspace.layout.show_console_panel;
         self.ui.show_selection_panel = workspace.layout.show_selection_panel;
         self.ui.data_panel_width = workspace.layout.data_panel_width;
@@ -336,7 +336,7 @@ impl ScopeApp {
             .map(|id| id.0)
             .collect();
         workspace.layout.varmap_continuous_refresh = self.ui.varmap_continuous_refresh;
-        workspace.layout.show_system_panel = self.ui.show_system_panel;
+        workspace.layout.show_wave_panel = self.ui.show_wave_panel;
         workspace.layout.show_console_panel = self.ui.show_console_panel;
         workspace.layout.show_selection_panel = self.ui.show_selection_panel;
         workspace.layout.data_panel_width = self.ui.data_panel_width;

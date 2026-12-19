@@ -126,12 +126,12 @@ pub fn show(
                     if theme::dock_toggle(
                         ui,
                         "\u{F10AA}",
-                        ui_state.show_system_panel,
-                        "Toggle System panel",
+                        ui_state.show_wave_panel,
+                        "Toggle Wave panel",
                     )
                     .clicked()
                     {
-                        ui_state.show_system_panel = !ui_state.show_system_panel;
+                        ui_state.show_wave_panel = !ui_state.show_wave_panel;
                     }
                     if theme::dock_toggle_labeled(
                         ui,
