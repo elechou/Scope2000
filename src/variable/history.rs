@@ -67,6 +67,45 @@ pub(super) fn parse_finite_f64(text: &str) -> Option<f64> {
     value.is_finite().then_some(value)
 }
 
+fn numeric_key(value: f64) -> u64 {
+    let norm = if value == 0.0 { 0.0 } else { value };
+    norm.to_bits()
+}
+
+pub(super) fn dedup_write_history(history: &mut Vec<String>) {
+    let mut seen_numbers = HashSet::new();
+    let mut seen_raw = HashSet::new();
+    let mut deduped = Vec::with_capacity(history.len());
+    for entry in history.drain(..) {
+        let trimmed = entry.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let unique = match parse_finite_f64(trimmed) {
+            Some(value) => seen_numbers.insert(numeric_key(value)),
+            None => seen_raw.insert(trimmed.to_owned()),
+        };
+        if unique {
+            deduped.push(trimmed.to_owned());
+        }
+    }
+    *history = deduped;
+}
+
+pub(super) fn record_write_history(history: &mut Vec<String>, raw_input: &str, value: f64) {
+    let trimmed = raw_input.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    history.retain(|existing| {
+        parse_finite_f64(existing).map_or(existing.trim() != trimmed, |v| {
+            numeric_key(v) != numeric_key(value)
+        })
+    });
+    history.insert(0, trimmed.to_owned());
+    dedup_write_history(history);
+}
+
 impl StateHistory {
     pub(super) fn pin_count(&self) -> usize {
         self.pinned.len()
@@ -123,14 +162,18 @@ impl StateHistory {
         self.recent.truncate(LIMIT);
     }
 
-    pub(super) fn toggle_pin(&mut self, index: usize) {
+    pub(super) fn toggle_pin(&mut self, index: usize) -> Option<usize> {
         if index < self.pinned.len() {
             let mut column = self.pinned.remove(index);
             column.age = 0;
             self.prepend(column);
+            Some(self.pinned.len())
         } else if self.can_pin(index) {
             let column = self.recent.remove(index - self.pinned.len());
-            self.pinned.push(column);
+            self.pinned.insert(0, column);
+            Some(0)
+        } else {
+            None
         }
     }
 
@@ -195,12 +238,14 @@ impl InspectorState {
             let descriptor_index = self.index_by_name(&entry.var_name);
             let row = entry.row.unwrap_or(next_row);
             next_row = next_row.max(row + 1);
+            let mut write_history = entry.write_history.clone();
+            dedup_write_history(&mut write_history);
             self.watch_vars.push(WatchEntry {
                 var_name: entry.var_name.clone(),
                 descriptor_index,
                 row,
                 write_buf: String::new(),
-                write_history: entry.write_history.clone(),
+                write_history,
             });
         }
         self.watch_vars.sort_by_key(|w| w.row);
@@ -282,21 +327,47 @@ mod tests {
         for n in 1..=8 {
             h.record(&defs, &[(0, n as f64)]);
         }
-        h.toggle_pin(8);
+        assert_eq!(h.toggle_pin(8), Some(0));
         h.set_note(1, "second".into());
-        h.toggle_pin(1);
-        assert_eq!((h.note(0), h.note(1)), ("first", "second"));
-        h.toggle_pin(0);
+        // Newly pinned column moves to the leftmost pinned slot.
+        assert_eq!(h.toggle_pin(1), Some(0));
+        assert_eq!((h.note(0), h.note(1)), ("second", "first"));
+        // Unpinning moves the column to the leftmost unpinned slot.
+        assert_eq!(h.toggle_pin(1), Some(1));
+        assert_eq!(h.pin_count(), 1);
         assert_eq!((h.note(0), h.note(1)), ("second", "first"));
         for n in 1..=9 {
             h.record(&defs, &[(0, n as f64)]);
         }
         assert_eq!(h.note(10), "first");
-        h.toggle_pin(1);
+        assert_eq!(h.toggle_pin(1), Some(0));
         let mut h: StateHistory = toml::from_str(&toml::to_string_pretty(&h).unwrap()).unwrap();
         h.record(&defs, &[(0, 10.)]);
-        assert_eq!(h.note(0), "second");
+        assert_eq!(h.note(1), "second");
         assert!(!h.recent.iter().any(|c| c.note == "first"));
+    }
+
+    #[test]
+    fn restore_controller_deduplicates_write_history() {
+        let defs = defs();
+        let mut workspace = WorkspaceState::default();
+        workspace.watch.push(WatchRef {
+            var_name: "motor.a".into(),
+            row: Some(0),
+            write_history: vec![
+                " 1 ".into(),
+                "0".into(),
+                "1.0".into(),
+                "-0".into(),
+                "2".into(),
+                "2".into(),
+                "".into(),
+            ],
+        });
+        let mut state = InspectorState::default();
+        state.set_descriptors(defs.to_vec());
+        state.restore_controller(&workspace);
+        assert_eq!(state.watch_vars[0].write_history, vec!["1", "0", "2"]);
     }
 
     #[test]

@@ -196,7 +196,9 @@ pub(super) fn show(
                 .min_scrolled_width(0.0);
             if let Some(target) = inspector.history_panel.reveal_column.take() {
                 // Keep the column we just moved visible even with many pins.
-                let offset = (column_x(target) + value_w - grid.width()).max(0.0);
+                let offset = (column_x(target) + value_w - grid.width())
+                    .max(0.0)
+                    .min(column_x(target));
                 scroll = scroll.horizontal_scroll_offset(offset);
             }
             scroll.show_viewport(&mut grid_ui, |ui, viewport| {
@@ -342,9 +344,7 @@ pub(super) fn show(
         });
 
     if let Some(index) = pin {
-        let pins = inspector.state_history.pin_count();
-        inspector.state_history.toggle_pin(index);
-        inspector.history_panel.reveal_column = Some(pins.min(inspector.state_history.pin_count()));
+        inspector.history_panel.reveal_column = inspector.state_history.toggle_pin(index);
         ui.ctx().request_repaint();
     }
     if ui.input(|i| {

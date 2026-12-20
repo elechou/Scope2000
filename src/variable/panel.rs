@@ -395,20 +395,23 @@ pub(crate) fn format_scientific_short(value: f64) -> String {
     ))
 }
 
-fn same_numeric_value(a: f64, b: f64) -> bool {
-    let norm = |v: f64| if v == 0.0 { 0.0 } else { v };
-    norm(a).to_bits() == norm(b).to_bits()
-}
-
-fn record_write_history(history: &mut Vec<String>, raw_input: &str, value: f64) {
-    let trimmed = raw_input.trim();
-    if trimmed.is_empty() {
-        return;
+fn missing_value_cell(ui: &mut egui::Ui, height: f32, row_alpha: f32) -> egui::Response {
+    let desired = egui::vec2(ui.available_width().max(0.0), height);
+    let (rect, response) = ui.allocate_exact_size(desired, egui::Sense::hover());
+    if ui.is_rect_visible(rect) {
+        let font_id = egui::TextStyle::Monospace.resolve(ui.style());
+        let mut painter = ui.painter().clone();
+        let text_clip = rect.shrink2(egui::vec2(8.0_f32.min(rect.width() * 0.5), 0.0));
+        painter.set_clip_rect(ui.clip_rect().intersect(text_clip));
+        painter.text(
+            rect.left_center() + egui::vec2(8.0, 0.0),
+            egui::Align2::LEFT_CENTER,
+            "-",
+            font_id,
+            theme::RED.gamma_multiply(row_alpha),
+        );
     }
-    history.retain(|existing| {
-        parse_finite_f64(existing).map_or(existing != trimmed, |v| !same_numeric_value(v, value))
-    });
-    history.insert(0, trimmed.to_owned());
+    response
 }
 
 /// Controller Value cell. Parameters open the write popup on click; every other
@@ -657,7 +660,7 @@ fn show_value_write_popup(
                     if watch.write_history.is_empty() {
                         ui.label(egui::RichText::new("No history").color(theme::TEXT_SUBDUED));
                     } else {
-                        let mut clicked_value = None;
+                        let mut clicked = None;
                         egui::ScrollArea::vertical()
                             .id_salt(popup_id.with("history_scroll"))
                             .auto_shrink([false, true])
@@ -677,12 +680,13 @@ fn show_value_write_popup(
                                         .clicked()
                                             && let Some(value) = parse_finite_f64(entry)
                                         {
-                                            clicked_value = Some(value);
+                                            clicked = Some((entry.clone(), value));
                                         }
                                     }
                                 });
                             });
-                        if let Some(value) = clicked_value {
+                        if let Some((entry, value)) = clicked {
+                            record_write_history(&mut watch.write_history, &entry, value);
                             to_write.push((watch.descriptor_index, value));
                         }
                     }
@@ -787,22 +791,7 @@ fn map_item_ui(
     } else {
         resp
     };
-    for watch in &inspector.watch_vars {
-        consider(&watch.var_name);
-    }
-    for (_, tile) in tree.tiles.iter() {
-        if let egui_tiles::Tile::Pane(pane) = tile
-            && pane.kind == crate::wave::pane::PaneKind::Dataframe
-        {
-            for series in &pane.series {
-                if series.visible {
-                    consider(&series.var_name);
-                }
-            }
-        }
-    }
-    dangling.sort_by(|a, b| crate::variable::natural_descriptor_cmp(a, b).then_with(|| a.cmp(b)));
-    dangling
+    resp
 }
 
 /// Remove every dangling variable (missing from the enumerated catalog) from
@@ -2283,6 +2272,10 @@ mod tests {
 
         record_write_history(&mut history, "-0", -0.0);
         assert_eq!(history, vec!["-0", "1.0", "12.5"]);
+
+        let mut dirty = vec!["1".into(), "2".into(), "1.0".into(), "2.0".into()];
+        record_write_history(&mut dirty, "2", 2.0);
+        assert_eq!(dirty, vec!["2", "1"]);
     }
 
     #[test]
@@ -2697,6 +2690,21 @@ mod tests {
         );
         assert_eq!(inspector.watch_vars[0].write_history, vec!["12.5", "6"]);
         assert!(inspector.watch_vars[0].write_buf.is_empty());
+
+        // Click non-first history button "6" -> writes 6.0 and promotes "6" to the front uniquely
+        let (full, _) = run_frame(vec![], &mut inspector);
+        let hist_pos = find_text_center(&full, "6").expect("history button 6 should appear");
+        let (_, panel_out) = run_frame(click_events(hist_pos), &mut inspector);
+        assert_eq!(panel_out.to_write, vec![(0, 6.0)]);
+        assert_eq!(inspector.watch_vars[0].write_history, vec!["6", "12.5"]);
+
+        // Re-entering a numerically equivalent value promotes it to the front without duplicates
+        inspector.watch_vars[0].write_buf = "12.50".into();
+        let (full, _) = run_frame(vec![], &mut inspector);
+        let check_pos = find_text_center(&full, ICON_CHECK).expect("check button should appear");
+        let (_, panel_out) = run_frame(click_events(check_pos), &mut inspector);
+        assert_eq!(panel_out.to_write, vec![(0, 12.5)]);
+        assert_eq!(inspector.watch_vars[0].write_history, vec!["12.50", "6"]);
 
         // Click Clear History -> empties history
         let (full, _) = run_frame(vec![], &mut inspector);
