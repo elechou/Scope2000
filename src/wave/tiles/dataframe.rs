@@ -524,6 +524,7 @@ fn paint_value_cell(
     text: Option<&str>,
     height: f32,
     draggable: bool,
+    text_color: egui::Color32,
 ) -> egui::Response {
     let sense = if draggable {
         egui::Sense::click_and_drag()
@@ -545,7 +546,7 @@ fn paint_value_cell(
             egui::Align2::LEFT_CENTER,
             text,
             font_id,
-            theme::TEXT_DEFAULT,
+            text_color,
         );
     }
     response
@@ -752,6 +753,11 @@ impl<'a> MyTilesDelegate<'a> {
                                         "-".into()
                                     }
                                 });
+                                let value_color = if is_missing {
+                                    theme::RED
+                                } else {
+                                    theme::TEXT_DEFAULT
+                                };
                                 let mut value_btn_resp = None;
                                 let value_cell_resp = row
                                     .col(|ui| {

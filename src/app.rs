@@ -586,6 +586,7 @@ impl ScopeApp {
             ui.ctx()
                 .request_repaint_after(LOCAL_METADATA_REFRESH_PERIOD);
         }
+        self.refresh_unresolved_refs();
         self.show_project_modals(ui);
         crate::ui::modals::show_clear_dataframe_modal(
             ui,

@@ -107,18 +107,19 @@ impl InspectorState {
             .iter()
             .filter_map(|name| self.index_by_name(name))
             .collect();
-        self.watch_vars = watch_names
-            .into_iter()
-            .filter_map(|(name, write_buf, write_selected)| {
-                self.index_by_name(&name)
-                    .map(|descriptor_index| WatchEntry {
-                        var_name: name,
-                        descriptor_index,
-                        write_buf,
-                        write_selected,
-                    })
-            })
-            .collect();
+        // A variable the new catalog no longer has keeps its row; the table
+        // shows it as dangling until it returns or is cleared.
+        for watch in &mut self.watch_vars {
+            watch.descriptor_index = self.descriptor_indices.get(&watch.var_name).copied();
+        }
+        if let Some(active_row) = self.active_write_popup
+            && !self
+                .watch_vars
+                .iter()
+                .any(|watch| watch.row == active_row && watch.descriptor_index.is_some())
+        {
+            self.active_write_popup = None;
+        }
     }
 
     pub fn clear(&mut self) {
@@ -720,8 +721,15 @@ mod tests {
             write_buf: "1.0".to_owned(),
             write_history: vec!["2".to_owned()],
         });
+        state.active_write_popup = Some(4);
         state.set_descriptors(vec![descriptor("a")]);
         assert_eq!(state.pinned, vec![0]);
-        assert!(state.watch_vars.is_empty());
+        assert_eq!(state.watch_vars[0].descriptor_index, None);
+        assert_eq!(state.watch_vars[0].row, 4);
+        assert_eq!(state.watch_vars[0].write_history, ["2"]);
+        assert_eq!(state.active_write_popup, None);
+
+        state.set_descriptors(vec![descriptor("b"), descriptor("a")]);
+        assert_eq!(state.watch_vars[0].descriptor_index, Some(0));
     }
 }

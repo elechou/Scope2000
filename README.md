@@ -62,9 +62,32 @@ selection, console, and waveform panels with persistent workspace layout. Its
 runtime catalog, parameter traffic, system commands, bindings, and scope blocks
 come exclusively from the native Viewer2000 service model through `V2kSource`.
 
+The left panel stays visible and holds the project, system state, and Variable
+Controller; the Wave, Selection, and Console panels collapse. Variables reach
+the tables and plots from three places: a click on an empty table cell opens a
+searchable picker, the floating Variable List offers the whole catalog for
+dragging, and a Dataframe can collect every variable a pasted text mentions.
+
+- **Variable Controller** lists variables to watch and tune. Clicking the value
+  of a parameter opens a write popup with its write history; every other
+  variable is read-only. The History Book keeps the last submitted parameter
+  states as columns that can be edited, annotated, pinned, and re-applied for
+  the selected rows in one parameter commit (at most 32 writes).
+- **Dataframe** panes show live values in up to eight column pairs, each pane
+  with its own refresh interval and number format.
+
+Controller rows and variables named in the CSV filename template refresh every
+second. Dataframe rows refresh at their pane's interval (0.1 s and up) unless
+auto-refresh is switched off. A periodic read that is still unanswered holds
+back the next one, so a slow link skips refreshes instead of queueing them.
+
+A variable that the connected firmware no longer publishes keeps its place,
+shown in red, until the variable returns or is cleared from the Variable List.
+
 The Viewer2000 `project_name` reported by HELLO is Scope2000's project identity.
-Each named project has an independent workspace containing its Variable Map
-pins and watches, Wave Layout, acquisition settings, and panel geometry. Global
+Each named project has an independent workspace containing its Variable
+Controller rows and history, Wave Layout and Dataframes, acquisition settings,
+and panel geometry. Global
 connection settings, verified CCS `.project` bindings, and per-project
 workspaces live under the platform Scope2000 configuration directory. A
 `build_hash` change re-enumerates the firmware catalog but never changes the

@@ -229,9 +229,6 @@ impl InspectorState {
         let mut seen = HashSet::new();
         let mut next_row = 0;
         for entry in &workspace.watch {
-            let Some(&descriptor_index) = self.descriptor_indices.get(&entry.var_name) else {
-                continue;
-            };
             if !seen.insert(&entry.var_name) {
                 continue;
             }
@@ -264,13 +261,14 @@ impl InspectorState {
         self.watch_vars
             .iter()
             .filter_map(|watch| {
+                let descriptor_index = watch.descriptor_index?;
                 if !self.state_history.selected.contains(&watch.var_name)
                     || !self.is_writable_index(descriptor_index)
                 {
                     return None;
                 }
                 let value = parse_finite_f64(column.get(&watch.var_name)?)?;
-                Some((watch.descriptor_index, value))
+                Some((descriptor_index, value))
             })
             .collect()
     }

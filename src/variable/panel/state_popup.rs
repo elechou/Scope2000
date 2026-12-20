@@ -317,7 +317,10 @@ pub(super) fn show(
                         let watch = &inspector.watch_vars[i];
                         let cell = Rect::from_x_y_ranges(x_range, y);
                         let highlight = preview.as_ref().is_some_and(|(c, plan)| {
-                            *c == col && plan.iter().any(|&(idx, _)| idx == watch.descriptor_index)
+                            *c == col
+                                && watch
+                                    .descriptor_index
+                                    .is_some_and(|w_idx| plan.iter().any(|&(idx, _)| idx == w_idx))
                         });
                         edit_cell(
                             &mut cells,

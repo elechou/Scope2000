@@ -676,21 +676,14 @@ impl ScopeApp {
                 .show(ui, |ui| {
                     missing_group(
                         ui,
-                        "Pinned",
-                        "pinned",
-                        &self.project.unresolved.pinned,
-                        &mut remove,
-                    );
-                    missing_group(
-                        ui,
-                        "Watch",
+                        "Variable Controller",
                         "watch",
                         &self.project.unresolved.watch,
                         &mut remove,
                     );
                     missing_group(
                         ui,
-                        "Wave",
+                        "Wave Layout",
                         "wave",
                         &self.project.unresolved.wave,
                         &mut remove,
@@ -717,18 +710,19 @@ impl ScopeApp {
             let wave: std::collections::BTreeSet<_> =
                 self.project.unresolved.wave.drain(..).collect();
             self.remove_wave_refs(&wave);
+            self.inspector
+                .remove_watches(|watch| watch.descriptor_index.is_none());
             if !self.project.unresolved.trigger.is_empty() {
                 self.wave.settings.trigger_source = None;
             }
             self.project.unresolved = UnresolvedRefs::default();
         } else if let Some((kind, name)) = remove {
             match kind {
-                "pinned" => self
-                    .project
-                    .unresolved
-                    .pinned
-                    .retain(|value| value != &name),
-                "watch" => self.project.unresolved.watch.retain(|value| value != &name),
+                "watch" => {
+                    self.project.unresolved.watch.retain(|value| value != &name);
+                    self.inspector
+                        .remove_watches(|watch| watch.var_name == name);
+                }
                 "wave" => {
                     self.project.unresolved.wave.retain(|value| value != &name);
                     self.remove_wave_refs(&[name.clone()].into_iter().collect());

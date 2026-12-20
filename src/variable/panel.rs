@@ -15,7 +15,7 @@ mod state_popup;
 // Nerd Font glyphs used by the Variable panels.
 const ICON_CHECK: &str = "\u{f00c}";
 const ICON_TRASH: &str = "\u{f1f8}";
-const HISTORY_BOOK_LABEL: &str = "History Book \u{f1da}";
+const HISTORY_BOOK_LABEL: &str = "\u{f1da} History Book";
 const VALUE_FLASH_DURATION: Duration = Duration::from_millis(800);
 const VARMAP_TRASH_HEIGHT: f32 = 34.0;
 const VARMAP_TRASH_MARGIN: f32 = 6.0;
@@ -257,6 +257,7 @@ pub(crate) fn table_name_cell(
                     &display,
                     font_id,
                     color,
+                    missing,
                 );
             }
         }
@@ -503,6 +504,8 @@ fn history_value_button(
         let hovered = enabled && !suppress_hover && response.hovered();
         let fill = if pressed {
             theme::SELECT_BG
+        } else if hovered {
+            theme::WIDGET_HOVER
         } else {
             theme::WIDGET_BG
         };
@@ -588,6 +591,20 @@ fn show_value_write_popup(
     };
     let popup_id = egui::Id::unique(("var_value_write_popup", watch.row, &watch.var_name));
     let height_id = popup_id.with("last_height");
+    let suppress_hover_id = popup_id.with("suppress_history_hover");
+    let hover_pos = ui.ctx().input(|i| i.pointer.hover_pos());
+    let mut suppress_hover = false;
+    ui.ctx().data_mut(|data| {
+        if focus_input {
+            data.remove_temp::<egui::Pos2>(suppress_hover_id);
+        } else if let Some(click_pos) = data.get_temp::<egui::Pos2>(suppress_hover_id) {
+            if hover_pos.is_some_and(|pos| pos.distance(click_pos) <= 3.0) {
+                suppress_hover = true;
+            } else {
+                data.remove_temp::<egui::Pos2>(suppress_hover_id);
+            }
+        }
+    });
     let prev_height = ui
         .ctx()
         .data(|data| data.get_temp::<f32>(height_id))
@@ -642,7 +659,11 @@ fn show_value_write_popup(
                     {
                         record_write_history(&mut watch.write_history, &watch.write_buf, value);
                         watch.write_buf.clear();
-                        to_write.push((watch.descriptor_index, value));
+                        to_write.push((descriptor_index, value));
+                        if let Some(pos) = hover_pos {
+                            ui.ctx()
+                                .data_mut(|data| data.insert_temp(suppress_hover_id, pos));
+                        }
                     }
 
                     // History label + all history input buttons
@@ -687,7 +708,12 @@ fn show_value_write_popup(
                             });
                         if let Some((entry, value)) = clicked {
                             record_write_history(&mut watch.write_history, &entry, value);
-                            to_write.push((watch.descriptor_index, value));
+                            to_write.push((descriptor_index, value));
+                            if let Some(pos) = hover_pos {
+                                ui.ctx()
+                                    .data_mut(|data| data.insert_temp(suppress_hover_id, pos));
+                            }
+                            ui.ctx().request_repaint();
                         }
                     }
 
@@ -786,12 +812,42 @@ fn map_item_ui(
             );
         }
     }
-    let resp = if name_truncated {
+    if name_truncated {
         resp.on_hover_text(name)
     } else {
         resp
+    }
+}
+
+/// Collect deduplicated, naturally sorted variable names referenced in Variable Controller
+/// or any visible Dataframe row that are missing from the enumerated catalog.
+pub fn collect_dangling_vars(
+    inspector: &InspectorState,
+    tree: &egui_tiles::Tree<crate::wave::pane::ViewPane>,
+) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut dangling = Vec::new();
+    let mut consider = |name: &str| {
+        if !inspector.has_variable(name) && seen.insert(name.to_owned()) {
+            dangling.push(name.to_owned());
+        }
     };
-    resp
+    for watch in &inspector.watch_vars {
+        consider(&watch.var_name);
+    }
+    for (_, tile) in tree.tiles.iter() {
+        if let egui_tiles::Tile::Pane(pane) = tile
+            && pane.kind == crate::wave::pane::PaneKind::Dataframe
+        {
+            for series in &pane.series {
+                if series.visible {
+                    consider(&series.var_name);
+                }
+            }
+        }
+    }
+    dangling.sort_by(|a, b| crate::variable::natural_descriptor_cmp(a, b).then_with(|| a.cmp(b)));
+    dangling
 }
 
 /// Remove every dangling variable (missing from the enumerated catalog) from
@@ -907,10 +963,9 @@ pub fn show_all_variables(
         let sep_h = spacing_y * 2.0 + 6.0;
         let main_h = (body_h - dangling_list_h - sep_h).max(48.0);
 
-    {
-        let entries = &inspector.entries;
         egui::ScrollArea::vertical()
             .id_salt("sources_scroll")
+            .max_height(main_h)
             .auto_shrink([false, false])
             .show(ui, show_catalog);
 
@@ -1625,11 +1680,11 @@ fn add_watches(
     replace: bool,
 ) -> bool {
     // Reject duplicates before removing the target, including overlapping groups.
-    let mut seen: std::collections::HashSet<_> = inspector
+    let mut seen: std::collections::HashSet<String> = inspector
         .watch_vars
         .iter()
         .filter(|w| !replace || w.row != row)
-        .map(|w| w.descriptor_index)
+        .map(|w| w.var_name.clone())
         .collect();
     let mut additions = Vec::new();
     for name in names {
@@ -1638,7 +1693,7 @@ fn add_watches(
         {
             additions.push(WatchEntry {
                 var_name: name.clone(),
-                descriptor_index: index,
+                descriptor_index: Some(index),
                 row: row + additions.len(),
                 write_buf: String::new(),
                 write_history: Vec::new(),
@@ -1650,10 +1705,7 @@ fn add_watches(
     }
     if replace && let Some(pos) = inspector.watch_vars.iter().position(|w| w.row == row) {
         let old = inspector.watch_vars.remove(pos);
-        if let Some(entry) = additions
-            .iter_mut()
-            .find(|w| w.descriptor_index == old.descriptor_index)
-        {
+        if let Some(entry) = additions.iter_mut().find(|w| w.var_name == old.var_name) {
             entry.write_history = old.write_history;
             entry.write_buf = old.write_buf;
         }
@@ -2636,7 +2688,7 @@ mod tests {
         inspector.update_values(&[0], vec![3f32.to_bits()]);
         inspector.watch_vars.push(WatchEntry {
             var_name: "ctrlModeCmd".into(),
-            descriptor_index: 0,
+            descriptor_index: Some(0),
             row: 0,
             write_buf: String::new(),
             write_history: vec!["6".into()],
@@ -2691,12 +2743,41 @@ mod tests {
         assert_eq!(inspector.watch_vars[0].write_history, vec!["12.5", "6"]);
         assert!(inspector.watch_vars[0].write_buf.is_empty());
 
-        // Click non-first history button "6" -> writes 6.0 and promotes "6" to the front uniquely
+        // Click non-first history button "6" -> blue highlight while pressed, no lingering highlight after reorder
         let (full, _) = run_frame(vec![], &mut inspector);
         let hist_pos = find_text_center(&full, "6").expect("history button 6 should appear");
-        let (_, panel_out) = run_frame(click_events(hist_pos), &mut inspector);
+        let rect_fill_at = |out: &egui::FullOutput, pos: egui::Pos2| {
+            out.shapes.iter().rev().find_map(|s| match &s.shape {
+                egui::Shape::Rect(r) if r.rect.contains(pos) => Some(r.fill),
+                _ => None,
+            })
+        };
+        let (pressed_out, _) = run_frame(
+            vec![
+                egui::Event::PointerMoved(hist_pos),
+                egui::Event::PointerButton {
+                    pos: hist_pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            &mut inspector,
+        );
+        assert_eq!(rect_fill_at(&pressed_out, hist_pos), Some(theme::SELECT_BG));
+        let (_, panel_out) = run_frame(
+            vec![egui::Event::PointerButton {
+                pos: hist_pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            &mut inspector,
+        );
         assert_eq!(panel_out.to_write, vec![(0, 6.0)]);
         assert_eq!(inspector.watch_vars[0].write_history, vec!["6", "12.5"]);
+        let (after_out, _) = run_frame(vec![], &mut inspector);
+        assert_eq!(rect_fill_at(&after_out, hist_pos), Some(theme::WIDGET_BG));
 
         // Re-entering a numerically equivalent value promotes it to the front without duplicates
         inspector.watch_vars[0].write_buf = "12.50".into();

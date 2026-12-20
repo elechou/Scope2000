@@ -1304,6 +1304,7 @@ mod tests {
                         crate::variable::panel::show_all_variables(
                             ui,
                             &inspector,
+                            &[],
                             &mut String::new(),
                             crate::variable::panel::VariableListPermissions {
                                 edit_refs: true,

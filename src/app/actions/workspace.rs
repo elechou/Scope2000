@@ -92,12 +92,18 @@ impl ScopeApp {
         self.refresh_unresolved_refs();
     }
 
-    fn reconcile_layout_refs(&mut self) {
-        let available: BTreeSet<&str> = self
+    /// Recompute which referenced variables the catalog does not have. Only
+    /// meaningful once the catalog is known to belong to this workspace.
+    pub(in crate::app) fn refresh_unresolved_refs(&mut self) {
+        if !self.workspace_watch_restored {
+            return;
+        }
+        self.project.unresolved.watch = self
             .inspector
-            .descriptors
+            .watch_vars
             .iter()
-            .map(|descriptor| descriptor.name.as_str())
+            .filter(|watch| watch.descriptor_index.is_none())
+            .map(|watch| watch.var_name.clone())
             .collect();
         let mut wave = BTreeSet::new();
         for id in self.viewport.tree.tiles.tile_ids() {
@@ -105,7 +111,7 @@ impl ScopeApp {
                 continue;
             };
             for series in &pane.series {
-                if !available.contains(series.var_name.as_str()) {
+                if !self.inspector.has_variable(&series.var_name) {
                     wave.insert(series.var_name.clone());
                 }
             }
@@ -116,7 +122,7 @@ impl ScopeApp {
             .settings
             .trigger_source
             .iter()
-            .filter(|name| !available.contains(name.as_str()))
+            .filter(|name| !self.inspector.has_variable(name))
             .cloned()
             .collect();
     }
@@ -429,96 +435,53 @@ fn workspace_export_filename(project_name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::source::{VarDescriptor, VarRef, VarType};
     use crate::variable::InspectorState;
+    use crate::variable::test_support::param;
     use std::path::Path;
 
-    fn descriptor(name: &str) -> VarDescriptor {
-        VarDescriptor {
-            name: name.to_owned(),
-            var: VarRef {
-                addr: 0,
-                ty: VarType::F32,
-            },
-            kind: 0,
-            prescaler: 1,
+    fn watch_ref(name: &str, row: Option<usize>, history: &[&str]) -> WatchRef {
+        WatchRef {
+            var_name: name.to_owned(),
+            row,
+            write_history: history.iter().map(|value| (*value).to_owned()).collect(),
         }
     }
 
     #[test]
-    fn workspace_restore_retains_missing_variables_as_unresolved() {
+    fn controller_rows_survive_a_catalog_that_lost_their_variable() {
+        let workspace = WorkspaceState {
+            watch: vec![
+                watch_ref("present", Some(0), &["12.5"]),
+                watch_ref("missing", Some(3), &["7"]),
+            ],
+            ..WorkspaceState::default()
+        };
         let mut inspector = InspectorState::default();
-        inspector.set_descriptors(vec![descriptor("present.pin"), descriptor("present.watch")]);
-        let pinned = vec![
-            WatchRef {
-                var_name: "present.pin".to_owned(),
-                ..WatchRef::default()
-            },
-            WatchRef {
-                var_name: "missing.pin".to_owned(),
-                ..WatchRef::default()
-            },
-        ];
-        let watch = vec![
-            WatchRef {
-                var_name: "present.watch".to_owned(),
-                ..WatchRef::default()
-            },
-            WatchRef {
-                var_name: "missing.watch".to_owned(),
-                ..WatchRef::default()
-            },
-        ];
-        let (missing_pinned, missing_watch) = restore_watch_refs(&mut inspector, &pinned, &watch);
-        assert_eq!(inspector.pinned, vec![0]);
-        assert_eq!(missing_pinned, vec!["missing.pin"]);
-        assert_eq!(missing_watch, vec!["missing.watch"]);
+        inspector.set_descriptors(vec![param("present")]);
+        inspector.restore_controller(&workspace);
+
+        assert_eq!(inspector.watch_vars[0].descriptor_index, Some(0));
+        assert_eq!(inspector.watch_vars[1].descriptor_index, None);
+        assert_eq!(snapshot_watch_refs(&inspector), workspace.watch);
+
+        // A complete catalog replacement keeps them as well.
+        inspector.set_descriptors(vec![param("missing")]);
+        assert_eq!(inspector.watch_vars[0].descriptor_index, None);
+        assert_eq!(inspector.watch_vars[1].descriptor_index, Some(0));
+        assert_eq!(snapshot_watch_refs(&inspector), workspace.watch);
     }
 
     #[test]
-    fn workspace_watch_refs_preserve_write_inputs() {
+    fn controller_entries_without_a_row_fill_the_table_in_order() {
+        let workspace = WorkspaceState {
+            watch: vec![watch_ref("a", None, &[]), watch_ref("b", None, &[])],
+            ..WorkspaceState::default()
+        };
         let mut inspector = InspectorState::default();
-        inspector.set_descriptors(vec![descriptor("present.watch")]);
-        let watch = vec![WatchRef {
-            var_name: "present.watch".to_owned(),
-            write_buf: "12.5".to_owned(),
-            write_selected: true,
-        }];
-
-        let (missing_pinned, missing_watch) = restore_watch_refs(&mut inspector, &[], &watch);
-
-        assert!(missing_pinned.is_empty());
-        assert!(missing_watch.is_empty());
-        assert_eq!(inspector.watch_vars.len(), 1);
-        assert_eq!(inspector.watch_vars[0].write_buf, "12.5");
-        assert!(inspector.watch_vars[0].write_selected);
-
-        let (_, saved_watch) = snapshot_watch_refs(&inspector, &[], &[]);
-        assert_eq!(saved_watch, watch);
-    }
-
-    #[test]
-    fn complete_catalog_replacement_preserves_refs_that_become_missing() {
-        let mut inspector = InspectorState::default();
-        inspector.set_descriptors(vec![descriptor("kept.pin"), descriptor("kept.watch")]);
-        let initial_pinned = vec![WatchRef {
-            var_name: "kept.pin".to_owned(),
-            ..WatchRef::default()
-        }];
-        let initial_watch = vec![WatchRef {
-            var_name: "kept.watch".to_owned(),
-            ..WatchRef::default()
-        }];
-        let unresolved = restore_watch_refs(&mut inspector, &initial_pinned, &initial_watch);
-        let (saved_pinned, saved_watch) =
-            snapshot_watch_refs(&inspector, &unresolved.0, &unresolved.1);
-
-        inspector.set_descriptors(Vec::new());
-        let (missing_pinned, missing_watch) =
-            restore_watch_refs(&mut inspector, &saved_pinned, &saved_watch);
-
-        assert_eq!(missing_pinned, vec!["kept.pin"]);
-        assert_eq!(missing_watch, vec!["kept.watch"]);
+        inspector.set_descriptors(vec![param("a"), param("b")]);
+        inspector.restore_controller(&workspace);
+        let rows: Vec<_> = inspector.watch_vars.iter().map(|watch| watch.row).collect();
+        assert_eq!(rows, [0, 1]);
     }
 
     #[test]

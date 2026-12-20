@@ -531,7 +531,6 @@ impl MutationPolicy {
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct UnresolvedRefs {
-    pub pinned: Vec<String>,
     pub watch: Vec<String>,
     pub wave: Vec<String>,
     pub trigger: Vec<String>,
@@ -539,7 +538,7 @@ pub(crate) struct UnresolvedRefs {
 
 impl UnresolvedRefs {
     pub fn count(&self) -> usize {
-        self.pinned.len() + self.watch.len() + self.wave.len() + self.trigger.len()
+        self.watch.len() + self.wave.len() + self.trigger.len()
     }
 }
 
