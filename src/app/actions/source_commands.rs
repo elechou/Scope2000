@@ -1035,6 +1035,59 @@ mod tests {
     }
 
     #[test]
+    fn script_read_batches_unique_variables_and_answers_in_caller_order() {
+        use crate::sequencer::SeqRequest;
+
+        let mut harness = test_harness(None);
+        let names: Vec<String> = (0..40).map(|index| format!("v{index}")).collect();
+        harness
+            .app
+            .inspector
+            .set_descriptors(names.iter().map(|name| descriptor(name)).collect());
+
+        // 40 distinct variables, one of them asked for twice.
+        let mut wanted: Vec<String> = names.iter().rev().cloned().collect();
+        wanted.push("v39".to_owned());
+        let (reply, answer) = mpsc::channel();
+        harness.app.seq_handle_request(SeqRequest::ReadVars {
+            names: wanted,
+            reply,
+        });
+        let batches = read_indexes(&drain_catalog_commands(&harness.commands));
+        assert_eq!(batches.iter().map(Vec::len).collect::<Vec<_>>(), [32, 8]);
+
+        for (position, indexes) in batches.into_iter().enumerate() {
+            assert!(
+                answer.try_recv().is_err(),
+                "answered before batch {position}"
+            );
+            harness
+                .events
+                .send(SourceEvent::Values {
+                    read_sequence: position as u32,
+                    values: indexes
+                        .iter()
+                        .map(|&index| (index as f32).to_bits())
+                        .collect(),
+                    indexes,
+                })
+                .unwrap();
+            harness.app.poll_events();
+        }
+        let values = answer.try_recv().unwrap().unwrap();
+        assert_eq!(values.len(), 41);
+        assert_eq!((values[0], values[39], values[40]), (39.0, 0.0, 39.0));
+
+        let (reply, answer) = mpsc::channel();
+        harness.app.seq_handle_request(SeqRequest::ReadVars {
+            names: vec!["nope".to_owned()],
+            reply,
+        });
+        assert!(answer.try_recv().unwrap().is_err());
+        assert!(drain_catalog_commands(&harness.commands).is_empty());
+    }
+
+    #[test]
     fn old_pinned_variables_move_into_a_dataframe_once() {
         let mut harness = test_harness(None);
         let app = &mut harness.app;

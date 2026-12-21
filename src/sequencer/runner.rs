@@ -40,6 +40,8 @@ pub const FILENAME_FUNCTIONS: &[&str] = &["save_csv"];
 const FAST_REPLY_TIMEOUT: Duration = Duration::from_secs(5);
 /// Reply timeout for a fresh value read.
 const READ_REPLY_TIMEOUT: Duration = Duration::from_secs(4);
+/// Polling interval between reads in `wait_range_ms` (~20 Hz).
+const WAIT_RANGE_POLL: Duration = Duration::from_millis(50);
 /// Abort latency bound: how long the worker may wait for script traffic.
 const POLL: Duration = Duration::from_millis(50);
 /// stderr lines kept to explain an unexpected exit.
@@ -299,14 +301,30 @@ impl HostCtx {
         }
     }
 
-    fn read_var(&self, name: &str) -> HostResult<f64> {
+    fn read_vars(&self, names: &[String]) -> HostResult<Vec<f64>> {
+        if names.is_empty() {
+            return Ok(Vec::new());
+        }
         let (tx, rx) = channel();
-        let _ = self.req_tx.send(SeqRequest::ReadVar {
-            name: name.to_string(),
+        let _ = self.req_tx.send(SeqRequest::ReadVars {
+            names: names.to_vec(),
             reply: tx,
         });
         self.repaint();
-        self.await_reply(rx, READ_REPLY_TIMEOUT, "read")
+        let values = self.await_reply(rx, READ_REPLY_TIMEOUT, "read")?;
+        if values.len() != names.len() {
+            return Err(self.hard_fail(format!(
+                "read: expected {} values, got {}",
+                names.len(),
+                values.len()
+            )));
+        }
+        Ok(values)
+    }
+
+    fn read_var(&self, name: &str) -> HostResult<f64> {
+        let values = self.read_vars(&[name.to_string()])?;
+        Ok(values[0])
     }
 
     fn resolve_data_path(&self, filename: &str) -> HostResult<PathBuf> {
@@ -469,9 +487,12 @@ impl HostCtx {
                     if v >= lo && v <= hi {
                         return Ok(true);
                     }
-                    if Instant::now() >= deadline {
+                    let now = Instant::now();
+                    if now >= deadline {
                         return Ok(false);
                     }
+                    let wait = (deadline - now).min(WAIT_RANGE_POLL);
+                    self.sleep_s(wait.as_secs_f64())?;
                 }
             },
         )
@@ -589,6 +610,20 @@ impl HostCtx {
                 self.known_var(&name)?;
                 let v = self.op(format!("read {name}"), None, || self.read_var(&name))?;
                 Ok(json!(v))
+            }
+            "read_many" => {
+                let names = arg_str_list(args, "names")?;
+                self.gate()?;
+                for name in &names {
+                    self.known_var(name)?;
+                }
+                let label = match names.as_slice() {
+                    [] => "read 0 vars".to_string(),
+                    [only] => format!("read {only}"),
+                    many => format!("read {} vars", many.len()),
+                };
+                let values = self.op(label, None, || self.read_vars(&names))?;
+                Ok(json!(values))
             }
             "wait_range_ms" => {
                 let name = arg_str(args, "name")?;
@@ -712,6 +747,21 @@ fn arg_str(args: &Value, key: &str) -> HostResult<String> {
         .and_then(Value::as_str)
         .map(str::to_string)
         .ok_or_else(|| bad_arg(key))
+}
+
+fn arg_str_list(args: &Value, key: &str) -> HostResult<Vec<String>> {
+    let items = args
+        .get(key)
+        .and_then(Value::as_array)
+        .ok_or_else(|| bad_arg(key))?;
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        let Some(s) = item.as_str() else {
+            return Err(bad_arg(key));
+        };
+        out.push(s.to_string());
+    }
+    Ok(out)
 }
 
 fn arg_f64(args: &Value, key: &str) -> HostResult<f64> {
@@ -1091,8 +1141,8 @@ mod tests {
             let (mut prescaler, mut points) = (1u16, 1000u16);
             while let Ok(req) = rx.recv() {
                 match req {
-                    SeqRequest::ReadVar { reply, .. } => {
-                        let _ = reply.send(Ok(1.0));
+                    SeqRequest::ReadVars { names, reply } => {
+                        let _ = reply.send(Ok(vec![1.0; names.len()]));
                     }
                     SeqRequest::WriteVar { name, value, reply } => {
                         writes.lock().unwrap().push((name, value));
@@ -1568,5 +1618,119 @@ v2k_var(name)
         );
         // Computed names are never reported.
         assert_eq!(issues.len(), 5, "{issues:?}");
+    }
+
+    #[test]
+    fn v2k_read_batches_handles_in_one_request_and_supports_sequences_and_dicts() {
+        let Some(python) = test_python() else {
+            return;
+        };
+        let shared = Arc::new(SeqShared::new());
+        shared.status.lock().unwrap().state = SeqState::Running;
+        let (req_tx, req_rx) = channel();
+        let batches: Arc<Mutex<Vec<Vec<String>>>> = Arc::new(Mutex::new(Vec::new()));
+        let batches_pump = Arc::clone(&batches);
+        std::thread::spawn(move || {
+            while let Ok(req) = req_rx.recv() {
+                match req {
+                    SeqRequest::ReadVars { names, reply } => {
+                        batches_pump.lock().unwrap().push(names.clone());
+                        let values = names
+                            .iter()
+                            .map(|n| match n.as_str() {
+                                "iq_ref" => 1.5,
+                                "mode" => 2.0,
+                                "speed_fb" => 50.0,
+                                _ => 0.0,
+                            })
+                            .collect();
+                        let _ = reply.send(Ok(values));
+                    }
+                    SeqRequest::WriteVar { reply, .. } => {
+                        let _ = reply.send(Ok(()));
+                    }
+                    SeqRequest::Log { .. } | SeqRequest::SetAbortSequence(_) => {}
+                    SeqRequest::Capture { reply } => {
+                        let _ = reply.send(Err("unused".into()));
+                    }
+                    SeqRequest::WaveConfig { reply, .. } => {
+                        let _ = reply.send(Err("unused".into()));
+                    }
+                    SeqRequest::Confirm { reply } => {
+                        let _ = reply.send(true);
+                    }
+                }
+            }
+        });
+
+        let dir = std::env::temp_dir().join(format!("scope2000_seq_batch_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let script_path = dir.join("script.py");
+        let script = r#"
+a = v2k_var("iq_ref")
+m = v2k_var("mode")
+f = v2k_var("speed_fb")
+
+assert v2k_read([a, m, f, a]) == [1.5, 2.0, 50.0, 1.5]
+assert v2k_read(f, a) == [50.0, 1.5]
+assert v2k_read(x for x in (m, f)) == [2.0, 50.0]
+assert v2k_read(a) == [1.5]
+assert v2k_read({"iq": a, "speed": f}) == {"iq": 1.5, "speed": 50.0}
+assert v2k_read([]) == []
+assert v2k_read({}) == {}
+assert a.read() == 1.5
+
+for bad in (lambda: v2k_read(), lambda: v2k_read("iq_ref"), lambda: v2k_read(["iq_ref"]), lambda: v2k_read({"a": "iq_ref"})):
+    try:
+        bad()
+        raise AssertionError("expected TypeError")
+    except TypeError:
+        pass
+"#;
+        std::fs::write(&script_path, script).unwrap();
+        let handle = spawn_worker(RunParams {
+            python,
+            runtime_dir: dir.join("runtime"),
+            script_path,
+            shared: Arc::clone(&shared),
+            req_tx,
+            egui_ctx: eframe::egui::Context::default(),
+            project_root: dir.clone(),
+            data_dir: dir.join("captures"),
+            initial_prescaler: 1,
+            initial_points: 200,
+            tick_hz: 20_000,
+            variables: vec![
+                ("iq_ref".into(), true),
+                ("mode".into(), true),
+                ("speed_fb".into(), false),
+            ],
+        });
+        handle.join().unwrap();
+
+        let st = shared.status.lock().unwrap();
+        assert_eq!(st.state, SeqState::Finished { ok: true }, "{:?}", st.error);
+        let recorded = batches.lock().unwrap();
+        assert_eq!(
+            *recorded,
+            vec![
+                vec![
+                    "iq_ref".to_string(),
+                    "mode".to_string(),
+                    "speed_fb".to_string(),
+                    "iq_ref".to_string()
+                ],
+                vec!["speed_fb".to_string(), "iq_ref".to_string()],
+                vec!["mode".to_string(), "speed_fb".to_string()],
+                vec!["iq_ref".to_string()],
+                vec!["iq_ref".to_string(), "speed_fb".to_string()],
+                vec!["iq_ref".to_string()],
+            ]
+        );
+
+        // Static checker accepts v2k_read without errors.
+        let issues = check(script, &["iq_ref", "mode", "speed_fb"]).unwrap();
+        assert_eq!(issues, Vec::new());
     }
 }

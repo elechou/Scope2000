@@ -17,11 +17,14 @@ pub(crate) const SCRIPT_CHECK_DELAY_S: f64 = 0.5;
 /// check could not run).
 pub(crate) type CheckResult = (u64, Result<Vec<ScriptIssue>, String>);
 
-/// A worker read request waiting for the `Values` response that contains
-/// the variable.
+/// A worker read request waiting for the `Values` responses that contain its
+/// variables.
 pub(crate) struct PendingRead {
-    pub def_index: usize,
-    pub reply: Sender<Result<f64, String>>,
+    /// Descriptor index per requested name, in the caller's order.
+    pub indexes: Vec<usize>,
+    /// Indexes no response has covered yet.
+    pub waiting: Vec<usize>,
+    pub reply: Sender<Result<Vec<f64>, String>>,
     pub requested: Instant,
 }
 

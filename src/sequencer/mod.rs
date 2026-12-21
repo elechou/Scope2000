@@ -54,12 +54,12 @@ pub enum SeqRequest {
         value: f64,
         reply: Sender<Result<(), String>>,
     },
-    /// Read a variable: one fresh read request, answered with the next value
-    /// response that contains it — "the value on the device now", never a
-    /// cached value that may predate the script's own write.
-    ReadVar {
-        name: String,
-        reply: Sender<Result<f64, String>>,
+    /// Read variables: one fresh read of all of them, answered in the order of
+    /// `names` — "the values on the device now", never cached values that may
+    /// predate the script's own write.
+    ReadVars {
+        names: Vec<String>,
+        reply: Sender<Result<Vec<f64>, String>>,
     },
     /// Snapshot of the wave view as it stands (`v2k_capture()` is a screen
     /// grab). The worker keeps the raw record so `Capture.save_csv()` can

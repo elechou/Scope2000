@@ -5,7 +5,8 @@
 //! Viewer2000 specifics: a script write is a parameter write + commit, under
 //! the same project safety policy and capability checks as the Variable
 //! Controller, and the script's `write()` returns only once the device has
-//! acknowledged the commit. A script read is one fresh `ReadValues` request.
+//! acknowledged the commit. A script read is one fresh `ReadValues` request
+//! for all its variables.
 //!
 //! The acquisition is deliberately *not* owned here. A script capture is a
 //! snapshot of the view the operator has set up and started; the sequencer
@@ -24,7 +25,7 @@ use crate::app::state::{AppConfig, WorkspaceStore};
 use crate::console::LogLevel;
 use crate::sequencer::runner::{RunParams, spawn_worker};
 use crate::sequencer::{SeqRequest, SeqShared, SeqState, WaveConfigReply};
-use crate::source::{CAP_CAL, CatalogCommand, SystemState, ValueRead};
+use crate::source::{CAP_CAL, CatalogCommand, SystemState};
 use crate::wave::csv::CsvSnapshot;
 
 /// A read the device has not answered within this time fails.
@@ -147,7 +148,7 @@ impl ScopeApp {
 
     // ---- Request handling ----
 
-    fn seq_handle_request(&mut self, request: SeqRequest) {
+    pub(super) fn seq_handle_request(&mut self, request: SeqRequest) {
         match request {
             SeqRequest::WriteVar { name, value, reply } => {
                 // A write queued just before ABORT must not land after the
@@ -164,9 +165,13 @@ impl ScopeApp {
                     }
                 }
             }
-            SeqRequest::ReadVar { name, reply } => match self.seq_read(&name) {
-                Ok(descriptor_index) => self.sequencer.pending_reads.push(PendingRead {
-                    def_index: descriptor_index,
+            SeqRequest::ReadVars { names, reply } => match self.seq_read(&names) {
+                Ok(indexes) if indexes.is_empty() => {
+                    let _ = reply.send(Ok(Vec::new()));
+                }
+                Ok(indexes) => self.sequencer.pending_reads.push(PendingRead {
+                    waiting: indexes.clone(),
+                    indexes,
                     reply,
                     requested: Instant::now(),
                 }),
@@ -251,21 +256,28 @@ impl ScopeApp {
         Ok(())
     }
 
-    /// Send one fresh read; the reply comes with the matching `Values`.
-    fn seq_read(&mut self, name: &str) -> Result<usize, String> {
+    /// Send one fresh read of `names`, each variable once; the reply comes
+    /// with the matching `Values`. Returns the index of every name, in order.
+    fn seq_read(&mut self, names: &[String]) -> Result<Vec<usize>, String> {
         if let Some(why) = self.seq_device_block() {
             return Err(why.into());
         }
-        let index = self
-            .inspector
-            .index_by_name(name)
-            .ok_or_else(|| format!("unknown variable '{name}'"))?;
-        let var = self.inspector.descriptors[index].var;
-        self.send_catalog(CatalogCommand::ReadValues(vec![ValueRead {
-            descriptor_index: index,
-            var,
-        }]));
-        Ok(index)
+        let mut indexes = Vec::with_capacity(names.len());
+        let mut unique = Vec::with_capacity(names.len());
+        for name in names {
+            let index = self
+                .inspector
+                .index_by_name(name)
+                .ok_or_else(|| format!("unknown variable '{name}'"))?;
+            if !indexes.contains(&index) {
+                unique.push(index);
+            }
+            indexes.push(index);
+        }
+        for reads in self.inspector.read_batches(&unique) {
+            self.send_catalog(CatalogCommand::ReadValues(reads));
+        }
+        Ok(indexes)
     }
 
     // ---- Capture ----
@@ -299,16 +311,16 @@ impl ScopeApp {
             return;
         }
         let mut still_pending = Vec::new();
-        for pending in self.sequencer.pending_reads.drain(..) {
-            if indexes.contains(&pending.def_index) {
-                let value = self
-                    .inspector
-                    .values
-                    .get(pending.def_index)
-                    .copied()
-                    .flatten()
+        for mut pending in self.sequencer.pending_reads.drain(..) {
+            pending.waiting.retain(|index| !indexes.contains(index));
+            if pending.waiting.is_empty() {
+                let values = pending
+                    .indexes
+                    .iter()
+                    .map(|&index| self.inspector.measured(index))
+                    .collect::<Option<Vec<f64>>>()
                     .ok_or_else(|| "the device returned no decodable value".to_string());
-                let _ = pending.reply.send(value);
+                let _ = pending.reply.send(values);
             } else {
                 still_pending.push(pending);
             }
@@ -333,7 +345,7 @@ impl ScopeApp {
         for pending in expired {
             let _ = pending
                 .reply
-                .send(Err("the device never returned the variable".into()));
+                .send(Err("the device never answered the read".into()));
         }
         self.sequencer.pending_reads = live;
     }

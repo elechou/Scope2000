@@ -41,6 +41,7 @@ __all__ = [
     "v2k_connected",
     "v2k_system_running",
     "v2k_var",
+    "v2k_read",
     "v2k_wave_prescaler",
     "v2k_wave_record_pts",
     "v2k_capture",
@@ -174,13 +175,14 @@ class Var:
         _call("write", name=self.name, value=_number(value, f"{self.name}.write"))
 
     def read(self) -> float:
-        """The value on the device now: one fresh read request. Too slow for
-        fast signals — use capture statistics."""
+        """The value on the device now: one fresh read request. To read
+        several variables, use ``v2k_read(...)`` so they share a request. Too
+        slow for fast signals — use capture statistics."""
         return _call("read", name=self.name)
 
     def wait_range_ms(self, lo, hi, timeout_ms) -> bool:
-        """Poll until ``lo <= value <= hi``. Returns False on timeout instead
-        of aborting."""
+        """Poll (about 20 Hz) until ``lo <= value <= hi``. Returns False on
+        timeout instead of aborting."""
         return _call(
             "wait_range_ms",
             name=self.name,
@@ -195,6 +197,66 @@ def v2k_var(name: str) -> Var:
     for character. An unknown name aborts the run on this line."""
     info = _call("var", name=_text(name, "v2k_var"))
     return Var(name, bool(info["writable"]))
+
+
+def v2k_read(*vars):
+    """Read several device variables together, in as few read requests as
+    possible (one request carries up to 32 variables).
+
+    Accepts either:
+    - a ``dict`` mapping keys to ``v2k_var(...)`` handles -> returns a ``dict``
+      with the same keys and live ``float`` values::
+
+          snap = v2k_read({k: v[k] for k in CHECKS})
+
+    - a sequence/iterable of handles, or multiple handle arguments -> returns
+      a ``list[float]`` in the same order::
+
+          a, b, c = v2k_read(va, vb, vc)
+          values = v2k_read([v[k] for k in CHECKS])
+    """
+    if not vars:
+        raise TypeError(
+            "v2k_read expects one or more v2k_var(...) handles, an iterable of handles, or a dict"
+        )
+    if len(vars) == 1:
+        arg = vars[0]
+        if isinstance(arg, dict):
+            if not arg:
+                return {}
+            keys = list(arg.keys())
+            handles = list(arg.values())
+            for h in handles:
+                if not isinstance(h, Var):
+                    raise TypeError(
+                        f"v2k_read dict values must be v2k_var(...) handles, got {type(h).__name__}"
+                    )
+            values = _call("read_many", names=[h.name for h in handles])
+            return dict(zip(keys, values))
+        if isinstance(arg, Var):
+            handles = [arg]
+        elif isinstance(arg, (str, bytes, bytearray)):
+            raise TypeError(
+                f"v2k_read expects v2k_var(...) handles, not {type(arg).__name__}"
+            )
+        else:
+            try:
+                handles = list(arg)
+            except TypeError:
+                raise TypeError(
+                    f"v2k_read expects v2k_var(...) handles, got {type(arg).__name__}"
+                ) from None
+    else:
+        handles = list(vars)
+
+    if not handles:
+        return []
+    for h in handles:
+        if not isinstance(h, Var):
+            raise TypeError(
+                f"v2k_read expects v2k_var(...) handles, got {type(h).__name__}"
+            )
+    return _call("read_many", names=[h.name for h in handles])
 
 
 # ---- Wave capture ----

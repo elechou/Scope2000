@@ -116,7 +116,8 @@ console 会给出 Warn 提示。项目安全状态禁止写参数时,写序列�
   **Pause** 在下一次 `v2k_` 调用时生效(纯 Python 计算不会被 Pause 打断)。
 - `v.write(x)` = 暂存 + 提交一个参数,**等设备确认提交后才返回**;5 s 内没确认 → run 中止。
 - `v.read()` = 发一次读请求,等设备回包(串口上通常几十 ms)。读到的是"设备现在的值",
-  不是缓存。快信号仍然用 capture 统计,不要靠循环 `.read()`。
+  不是缓存。**读多个变量时用 `v2k_read(...)`**,一次请求一起读回(每次请求最多 32 个变量,
+  超出时自动分批)。快信号仍然用 capture 统计,不要靠循环 `.read()` / `v2k_read()`。
 - 采集归操作员:脚本只读视图,不起停采集,也不在 run 结束时"恢复"任何波形设置
   (面板显示什么,设备就在跑什么)。
 - **不要用 `time.sleep()`**:它能被 ABORT 结束,但不能 Pause、没有进度线、状态栏也不显示
@@ -197,7 +198,8 @@ v = iq_ref.read()               # explicit fresh read
 | `v.writable` | 是否 parameter(可写) |
 | `v.write(value)` | 写参数(按线上类型转换),等设备确认提交后返回。只读变量 / 项目安全状态禁止 → 中止 run |
 | `v.read() -> float` | 一次新鲜读取,返回设备当前值 |
-| `v.wait_range_ms(lo, hi, timeout_ms) -> bool` | 反复读取直到值进入闭区间;超时返回 `False`(不中止,自行 `if not ok: v2k_abort(...)`) |
+| `v2k_read(vars)` | 批量读取:多个 `v2k_var(...)` 句柄合并在一次读请求里读回。传 `dict` `{k: var, ...}` 返回同键的 `dict[k, float]`;传列表/元组/生成器,或多个位置参数 `v2k_read(v1, v2)`,返回同序的 `list[float]` |
+| `v.wait_range_ms(lo, hi, timeout_ms) -> bool` | 约 20 Hz 反复读取直到值进入闭区间;超时返回 `False`(不中止,自行 `if not ok: v2k_abort(...)`) |
 | `v.name` | 句柄对应的描述符名 |
 
 ### 波形采集
@@ -233,7 +235,7 @@ c.save_csv(name)      # write THIS capture to <data_dir>/<name>.csv, returns the
 c.save_csv(f"iq_{iq_ref.read():.1f}A_r{r}_{v2k_timestamp()}")
 ```
 
-- 设备上的量先 `.read()` 成 Python 值再放进 f-string(真实回读,不吃缓存)。
+- 设备上的量先 `.read()` / `v2k_read()` 成 Python 值再放进 f-string(真实回读,不吃缓存)。
 - GUI 里 Ultra Fast Snapshot 输入框的 `${变量名:.2f}` 模板**不在脚本里展开**。
   `.save_csv()` 的名字里出现 `${` 会被拒绝(`ValueError`,静态检查也会标红);
   `f"x_${level}A"` 这种多写了 `$` 的 f-string 同样标红——否则 `$` 会原样进文件名。
@@ -306,3 +308,5 @@ CSV 导出的格式一致。
 12. **脚本里写中文**:界面字体无 CJK 字形,全变方块。
 13. **Python 环境坏了**(升级/卸载了建环境用的那个 Python):到 Settings › Script Runner 点
     **Recreate environment**,已装的包会自动重装。
+14. **循环里逐个 `.read()` 读十几个变量**:每次都是一次往返请求。改用
+    `v2k_read([...])` 或 `v2k_read({k: v, ...})` 一次读完。
