@@ -1,10 +1,17 @@
+use std::borrow::Cow;
+use std::ops::RangeInclusive;
+
 use eframe::egui;
 use egui::Vec2;
-use egui_plot::{Axis, ItemId, Legend, Line, LineStyle, VLine};
+use egui_plot::{
+    Axis, ClosestElem, ItemId, Legend, Line, LineStyle, PlotBounds, PlotGeometry, PlotItem,
+    PlotItemBase, PlotPoint, PlotTransform, VLine,
+};
 use egui_tiles::TileId;
 
 use super::MyTilesDelegate;
 use crate::theme;
+use crate::wave::data::TimeSeries;
 use crate::wave::dnd::{self, VarDragPayload};
 use crate::wave::pane::{AxisRange, LegendCorner};
 use crate::wave::selection::Selection;
@@ -21,6 +28,70 @@ const TRIGGER_ITEM_ID_SALT: &str = "scope2000_trigger_marker";
 /// would be hashed twice and never match the legend's hidden set.
 fn trigger_item_key(tile_id: TileId) -> (&'static str, u64) {
     (TRIGGER_ITEM_ID_SALT, tile_id.0)
+}
+
+/// egui_plot calls initialize after applying linked axes, pan and zoom.
+/// Defer M4 until then so the columns match this frame's time range.
+struct WaveLine<'a> {
+    base: PlotItemBase,
+    series: &'a TimeSeries,
+    columns: usize,
+    stroke: egui::Stroke,
+    points: Cow<'a, [PlotPoint]>,
+}
+
+impl<'a> WaveLine<'a> {
+    fn new(name: &str, series: &'a TimeSeries, columns: usize, stroke: egui::Stroke) -> Self {
+        Self {
+            base: PlotItemBase::new(name.to_owned()),
+            series,
+            columns,
+            stroke,
+            points: Cow::Borrowed(&[]),
+        }
+    }
+
+    fn line(&self) -> Line<'_> {
+        // The band would aggregate M4 again and can overshoot at sharp joins.
+        Line::new("", self.points.as_ref())
+            .allow_band(false)
+            .stroke(self.stroke)
+            .highlight(self.highlighted())
+    }
+}
+
+impl PlotItem for WaveLine<'_> {
+    fn initialize(&mut self, x_range: RangeInclusive<f64>) {
+        self.points = self.series.render_points(x_range, self.columns);
+    }
+
+    fn shapes(&self, ui: &egui::Ui, transform: &PlotTransform, shapes: &mut Vec<egui::Shape>) {
+        self.line().shapes(ui, transform, shapes);
+    }
+
+    fn find_closest(&self, point: egui::Pos2, transform: &PlotTransform) -> Option<ClosestElem> {
+        self.line().find_closest(point, transform)
+    }
+
+    fn geometry(&self) -> PlotGeometry<'_> {
+        PlotGeometry::Points(&self.points)
+    }
+
+    fn bounds(&self) -> PlotBounds {
+        self.series.bounds().map_or(PlotBounds::NOTHING, |b| {
+            PlotBounds::from_min_max([b.x_min, b.y_min], [b.x_max, b.y_max])
+        })
+    }
+
+    fn color(&self) -> egui::Color32 {
+        self.stroke.color
+    }
+    fn base(&self) -> &PlotItemBase {
+        &self.base
+    }
+    fn base_mut(&mut self) -> &mut PlotItemBase {
+        &mut self.base
+    }
 }
 
 fn axis_bounds_for_layout(
@@ -145,31 +216,16 @@ impl<'a> MyTilesDelegate<'a> {
         let scalar_range = props.scalar_axis_range.clone();
         let time_is_auto = matches!(time_range, AxisRange::Auto);
         let scalar_is_auto = matches!(scalar_range, AxisRange::Auto);
-        let render_x_range = match &time_range {
-            AxisRange::Auto => None,
-            AxisRange::Manual { min, max } => Some((*min, *max)),
-        };
-        // Two extrema per horizontal pixel preserves narrow spikes without
-        // feeding tens of thousands of off-screen points to egui_plot.
-        let point_budget = ((ui.available_width().max(128.0) * 2.0) as usize).clamp(256, 8192);
         let series_data: Vec<_> = pane
             .series
             .iter()
-            .filter_map(|series| {
-                self.data.series.get(&series.var_name).map(|data| {
-                    (
-                        series.label().to_owned(),
-                        series.color,
-                        data.render_points(render_x_range, point_budget),
-                        series.width,
-                        data.bounds(),
-                    )
-                })
+            .filter_map(|s| {
+                let ts = self.data.series.get(&s.var_name)?;
+                (!ts.points.is_empty()).then_some((s, ts))
             })
             .collect();
-        let has_time_axis_data = series_data
-            .iter()
-            .any(|(_, _, points, _, _)| !points.is_empty());
+
+        let has_time_axis_data = !series_data.is_empty();
         let apply_pending = std::mem::take(&mut pane.properties.axis_apply_pending);
 
         let (padded_x, padded_y) = {
@@ -177,8 +233,8 @@ impl<'a> MyTilesDelegate<'a> {
             let mut x_max = f64::NEG_INFINITY;
             let mut y_min = f64::INFINITY;
             let mut y_max = f64::NEG_INFINITY;
-            for (_, _, _, _, bounds) in &series_data {
-                if let Some(bounds) = bounds {
+            for (_, ts) in &series_data {
+                if let Some(bounds) = ts.bounds() {
                     x_min = x_min.min(bounds.x_min);
                     x_max = x_max.max(bounds.x_max);
                     y_min = y_min.min(bounds.y_min);
@@ -291,18 +347,16 @@ impl<'a> MyTilesDelegate<'a> {
                         );
                     }
 
-                    for (name, color, points, width, _) in &series_data {
-                        if !points.is_empty() {
-                            let item_id = ItemId::new(name.as_str());
-                            let is_highlighted = highlight_var
-                                .is_some_and(|(tid, vid)| tid == tile_id && vid == item_id);
-                            plot_ui.line(
-                                Line::new(name.as_str(), *points)
-                                    .color(*color)
-                                    .width(*width)
-                                    .highlight(is_highlighted),
-                            );
+                    let columns = (plot_ui.response().rect.width()
+                        * plot_ui.ctx().pixels_per_point())
+                    .round() as usize;
+                    for (config, ts) in &series_data {
+                        let stroke = egui::Stroke::new(config.width, config.color);
+                        let mut line = WaveLine::new(config.label(), ts, columns, stroke);
+                        if highlight_var == Some((tile_id, line.id())) {
+                            line.highlight();
                         }
+                        plot_ui.add(line);
                     }
                 });
 
@@ -383,8 +437,6 @@ impl<'a> MyTilesDelegate<'a> {
 
 #[cfg(test)]
 mod tests {
-    use egui_plot::{PlotItem, PlotPoints};
-
     use super::*;
 
     /// Visibility sync and hover highlight key plot items by these ids.
@@ -397,7 +449,56 @@ mod tests {
             ItemId::new(trigger_item_key(tile_id))
         );
 
-        let series = Line::new("v_dc", PlotPoints::default());
+        let data = TimeSeries::new(0);
+        let series = WaveLine::new("v_dc", &data, 1, egui::Stroke::NONE);
         assert_eq!(PlotItem::id(&series), ItemId::new("v_dc"));
+    }
+
+    #[test]
+    fn dense_sawtooth_stays_within_stroke_of_sample_extrema() {
+        let mut data = crate::wave::data::PlotData::new(100_000);
+        let times: Vec<_> = (0..100_000).map(|i| f64::from(i) * 0.00005).collect();
+        let values: Vec<_> = (0..100_000)
+            .map(|i| f64::from(i % 301) * 1024.0 / 300.0)
+            .collect();
+        data.append_channel_samples(
+            &[crate::variable::test_support::param("abz")],
+            &times,
+            &[values],
+        )
+        .unwrap();
+        let frame = egui::Rect::from_min_size(egui::pos2(50.0, 100.0), egui::vec2(1024.0, 160.0));
+        let bounds = PlotBounds::from_min_max([0.0, 0.0], [5.0, 1024.0]);
+        let transform = PlotTransform::new(frame, bounds, false);
+
+        egui::__run_test_ui(|ui| {
+            for highlight in [false, true] {
+                let mut line = WaveLine::new(
+                    "abz",
+                    &data.series["abz"],
+                    1024,
+                    egui::Stroke::new(1.5_f32, egui::Color32::RED),
+                );
+                if highlight {
+                    line.highlight();
+                }
+                line.initialize(bounds.range_x());
+                let mut shapes = Vec::new();
+                line.shapes(ui, &transform, &mut shapes);
+                let mut mesh = egui::Mesh::default();
+                let mut tess =
+                    egui::epaint::Tessellator::new(1.0, Default::default(), [1, 1], vec![]);
+                for shape in shapes {
+                    tess.tessellate_shape(shape, &mut mesh);
+                }
+                let drawn = mesh.calc_bounds();
+                // Allow for stroke width (doubled on highlight) and antialiasing.
+                assert!(
+                    (drawn.top() - frame.top()).abs() < 3.0
+                        && (drawn.bottom() - frame.bottom()).abs() < 3.0,
+                    "highlight={highlight}, frame={frame:?}, drawn={drawn:?}"
+                );
+            }
+        });
     }
 }

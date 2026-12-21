@@ -1,11 +1,39 @@
+use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
+use std::ops::RangeInclusive;
 
 use egui_plot::PlotPoint;
 
 use crate::source::{ScopeBlock, VarDescriptor};
 
-const MIN_LOD_POINTS: usize = 256;
-const LOD_BUCKET_SIZE: usize = 4;
+// Levels summarize aligned runs of 8, 16, 32, ... raw samples. A pixel
+// rarely covers exactly one such run, so keep indices for range queries.
+const BLOCK: usize = 8;
+
+#[derive(Clone, Copy)]
+struct Extrema {
+    min: usize,
+    max: usize,
+}
+
+impl Extrema {
+    fn sample(index: usize) -> Self {
+        Self {
+            min: index,
+            max: index,
+        }
+    }
+
+    // Merge in time order, keeping the earlier occurrence on ties.
+    fn merge(&mut self, next: Self, points: &[PlotPoint]) {
+        if points[next.min].y.total_cmp(&points[self.min].y).is_lt() {
+            self.min = next.min;
+        }
+        if points[next.max].y.total_cmp(&points[self.max].y).is_gt() {
+            self.max = next.max;
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SeriesBounds {
@@ -19,7 +47,7 @@ pub struct SeriesBounds {
 /// retained for CSV export while cached levels are used for rendering.
 pub struct TimeSeries {
     pub points: VecDeque<PlotPoint>,
-    lod_levels: Vec<Vec<PlotPoint>>,
+    levels: Vec<Vec<Extrema>>,
     bounds: Option<SeriesBounds>,
     max_len: usize,
 }
@@ -28,7 +56,7 @@ impl TimeSeries {
     pub fn new(max_len: usize) -> Self {
         Self {
             points: VecDeque::with_capacity(max_len),
-            lod_levels: Vec::new(),
+            levels: Vec::new(),
             bounds: None,
             max_len,
         }
@@ -83,46 +111,109 @@ impl TimeSeries {
         self.bounds
     }
 
-    /// Borrow a cached level whose visible point count is appropriate for the
-    /// current plot width. Raw points remain available when zoomed in.
-    pub fn render_points(&self, x_range: Option<(f64, f64)>, target: usize) -> &[PlotPoint] {
-        let target = target.max(MIN_LOD_POINTS);
-        let (raw, wrapped) = self.points.as_slices();
+    fn contiguous_points(&self) -> &[PlotPoint] {
+        let (points, wrapped) = self.points.as_slices();
         debug_assert!(wrapped.is_empty(), "render cache keeps points contiguous");
-        let raw = visible_points(raw, x_range);
-        if raw.len() <= target {
-            return raw;
-        }
-
-        for level in &self.lod_levels {
-            let visible = visible_points(level, x_range);
-            if visible.len() <= target {
-                return visible;
-            }
-        }
-
-        self.lod_levels
-            .last()
-            .map_or(raw, |level| visible_points(level, x_range))
+        points
     }
 
     fn rebuild_render_cache(&mut self) {
-        self.points.make_contiguous();
-        self.bounds = series_bounds(self.points.as_slices().0);
-        self.lod_levels.clear();
-
-        loop {
-            let (source_len, next) = if let Some(source) = self.lod_levels.last() {
-                (source.len(), downsample_min_max(source))
-            } else {
-                let source = self.points.as_slices().0;
-                (source.len(), downsample_min_max(source))
-            };
-            if source_len <= MIN_LOD_POINTS || next.len() >= source_len {
-                break;
+        let points: &[PlotPoint] = self.points.make_contiguous();
+        self.bounds = series_bounds(points);
+        let blocks = points.len() / BLOCK;
+        let depth = blocks.checked_ilog2().map_or(0, |n| n as usize + 1);
+        self.levels.resize_with(depth, Vec::new);
+        let Some((first, rest)) = self.levels.split_first_mut() else {
+            return;
+        };
+        first.clear();
+        first.extend((0..blocks).map(|block| {
+            let start = block * BLOCK;
+            let mut extrema = Extrema::sample(start);
+            for i in start + 1..start + BLOCK {
+                extrema.merge(Extrema::sample(i), points);
             }
-            self.lod_levels.push(next);
+            extrema
+        }));
+        let mut previous = first;
+        for level in rest {
+            level.clear();
+            level.extend(previous.as_chunks().0.iter().map(|&[mut extrema, next]| {
+                extrema.merge(next, points);
+                extrema
+            }));
+            previous = level;
         }
+    }
+
+    /// M4 over the final plot viewport. Keep one neighbor outside each edge
+    /// for line clipping, without letting it compete for visible extrema.
+    pub fn render_points(
+        &self,
+        x_range: RangeInclusive<f64>,
+        columns: usize,
+    ) -> Cow<'_, [PlotPoint]> {
+        let (left, right) = x_range.into_inner();
+        let columns = columns.max(1);
+        let points = self.contiguous_points();
+        if !left.is_finite() || !right.is_finite() || left >= right {
+            return Cow::Borrowed(&[]);
+        }
+        let mut start = points.partition_point(|p| p.x < left);
+        let end = points.partition_point(|p| p.x <= right);
+        let before = start.saturating_sub(1);
+        let after = (end + 1).min(points.len());
+        if end - start <= columns.saturating_mul(4) {
+            return Cow::Borrowed(&points[before..after]);
+        }
+
+        let mut out = Vec::with_capacity(4 * columns + 2);
+        out.extend_from_slice(&points[before..start]);
+        let span = right - left;
+        for col in 1..=columns {
+            // Half-open columns, except that the last includes the right edge.
+            let stop = if col == columns {
+                end
+            } else {
+                let edge = left + span * col as f64 / columns as f64;
+                start + points[start..end].partition_point(|p| p.x < edge)
+            };
+            if stop - start <= 4 {
+                out.extend_from_slice(&points[start..stop]);
+            } else {
+                let Extrema { min, max } = self.extrema(start, stop);
+                out.push(points[start]);
+                for index in [min.min(max), min.max(max)] {
+                    if index != start && index != stop - 1 {
+                        out.push(points[index]);
+                    }
+                }
+                out.push(points[stop - 1]);
+            }
+            start = stop;
+        }
+        out.extend_from_slice(&points[end..after]);
+        Cow::Owned(out)
+    }
+
+    fn extrema(&self, mut start: usize, end: usize) -> Extrema {
+        let points = self.contiguous_points();
+        let mut result = Extrema::sample(start);
+        while start < end {
+            // Use the largest aligned block wholly inside this column. Only
+            // the unaligned edges need individual samples.
+            let next = if start.is_multiple_of(BLOCK) && end - start >= BLOCK {
+                let block = start / BLOCK;
+                let level = block.trailing_zeros().min(((end - start) / BLOCK).ilog2());
+                start += BLOCK << level;
+                self.levels[level as usize][block >> level]
+            } else {
+                start += 1;
+                Extrema::sample(start - 1)
+            };
+            result.merge(next, points);
+        }
+        result
     }
 }
 
@@ -151,64 +242,6 @@ fn series_bounds(points: &[PlotPoint]) -> Option<SeriesBounds> {
         bounds.y_max = 0.0;
     }
     Some(bounds)
-}
-
-fn visible_points(points: &[PlotPoint], x_range: Option<(f64, f64)>) -> &[PlotPoint] {
-    let Some((left, right)) = x_range else {
-        return points;
-    };
-    let (left, right) = if left <= right {
-        (left, right)
-    } else {
-        (right, left)
-    };
-    let start = points
-        .partition_point(|point| point.x < left)
-        .saturating_sub(1);
-    let end = points
-        .partition_point(|point| point.x <= right)
-        .saturating_add(1)
-        .min(points.len());
-    &points[start.min(end)..end]
-}
-
-/// Reduce each time-ordered bucket to its minimum and maximum value, emitted
-/// in their original time order. This preserves narrow spikes better than
-/// averaging while producing a compact render level.
-fn downsample_min_max(points: &[PlotPoint]) -> Vec<PlotPoint> {
-    let mut reduced = Vec::with_capacity(points.len().div_ceil(2));
-    for chunk in points.chunks(LOD_BUCKET_SIZE) {
-        if chunk.len() <= 2 {
-            reduced.extend_from_slice(chunk);
-            continue;
-        }
-
-        let mut min_index = 0;
-        let mut max_index = 0;
-        for (index, point) in chunk.iter().enumerate().skip(1) {
-            if point.y.total_cmp(&chunk[min_index].y).is_lt() {
-                min_index = index;
-            }
-            if point.y.total_cmp(&chunk[max_index].y).is_gt() {
-                max_index = index;
-            }
-        }
-        if min_index == max_index {
-            reduced.push(chunk[min_index]);
-        } else if min_index < max_index {
-            reduced.push(chunk[min_index]);
-            reduced.push(chunk[max_index]);
-        } else {
-            reduced.push(chunk[max_index]);
-            reduced.push(chunk[min_index]);
-        }
-    }
-    if let Some(&last) = points.last()
-        && reduced.last() != Some(&last)
-    {
-        reduced.push(last);
-    }
-    reduced
 }
 
 /// All time series data, keyed by variable name.
@@ -518,7 +551,104 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec![(1.0, 11.0), (2.0, 12.0), (3.0, 13.0)]
         );
-        assert_eq!(series.render_points(None, 256), series.points.as_slices().0);
+        assert_eq!(
+            &*series.render_points(0.0..=3.0, 256),
+            series.points.as_slices().0
+        );
+    }
+
+    fn replace_samples(series: &mut TimeSeries, times: &[f64], values: &[f64]) {
+        series.points.clear();
+        series.append_samples(times, values);
+    }
+
+    #[test]
+    fn m4_keeps_a_stream_gap_as_a_line_break() {
+        let mut series = TimeSeries::new(1000);
+        let times: Vec<_> = (0..400).map(f64::from).collect();
+        series.append_samples(&times, &vec![1.0; 400]);
+        series.push_gap();
+        let later: Vec<_> = (500..900).map(f64::from).collect();
+        series.append_samples(&later, &vec![2.0; 400]);
+
+        let points = series.render_points(0.0..=900.0, 50);
+        assert!(points.len() <= 4 * 50 + 2);
+        assert_eq!(points.iter().filter(|point| point.y.is_nan()).count(), 1);
+    }
+
+    #[test]
+    fn m4_keeps_transitions_on_column_edges_and_orders_extrema_by_time() {
+        let mut series = TimeSeries::new(24);
+        let times: Vec<_> = (0..24).map(f64::from).collect();
+        let mut values = [0.0; 24];
+        values[8..16].fill(1.0);
+        values[16..].copy_from_slice(&[990., 1000., 1023., 0., 5., 10., 15., 20.]);
+        replace_samples(&mut series, &times, &values);
+
+        let points = series.render_points(0.0..=24.0, 3);
+        assert_eq!(
+            points.iter().map(|p| p.x as usize).collect::<Vec<_>>(),
+            [0, 7, 8, 15, 16, 18, 19, 23]
+        );
+    }
+
+    #[test]
+    fn m4_keeps_neighbors_separate_from_visible_extrema() {
+        let mut series = TimeSeries::new(12);
+        let times: Vec<_> = (0..12).map(f64::from).collect();
+        replace_samples(
+            &mut series,
+            &times,
+            &[-99., 0., 0., -3., 0., 0., 0., 0., 7., 0., 0., 99.],
+        );
+        let points = series.render_points(1.0..=10.0, 1);
+        assert_eq!(
+            points.iter().map(|p| p.y).collect::<Vec<_>>(),
+            [-99., 0., -3., 7., 0., 99.]
+        );
+        assert_eq!(
+            &*series.render_points(3.1..=3.9, 1),
+            &series.points.as_slices().0[3..=4]
+        );
+    }
+
+    #[test]
+    fn m4_cache_matches_raw_scan_across_zoom_pan_and_frame_replacement() {
+        let mut series = TimeSeries::new(4099);
+        for n in [4099, 97, 7, 1024] {
+            let times: Vec<_> = (0..n).map(|i| i as f64 - 50.0).collect();
+            let values: Vec<_> = (0..n).map(|i| ((i * 73 + n) % 109) as f64).collect();
+            replace_samples(&mut series, &times, &values);
+            for columns in [1, 3, 17, 128] {
+                let left = -48.5;
+                let right = n as f64 - 52.25;
+                let rendered = series.render_points(left..=right, columns);
+                assert!(rendered.len() <= 4 * columns + 2);
+                assert!(rendered.windows(2).all(|pair| pair[0].x < pair[1].x));
+                for col in 0..columns {
+                    let start = left + (right - left) * col as f64 / columns as f64;
+                    let end = left + (right - left) * (col + 1) as f64 / columns as f64;
+                    let mut raw = series.points.iter().filter(|p| (start..end).contains(&p.x));
+                    let Some(first) = raw.next() else { continue };
+                    let (mut min, mut max, mut last) = (first, first, first);
+                    for p in raw {
+                        if p.y < min.y {
+                            min = p;
+                        }
+                        if p.y > max.y {
+                            max = p;
+                        }
+                        last = p;
+                    }
+                    for p in [first, min, max, last] {
+                        assert!(
+                            rendered.contains(p),
+                            "missing {p:?} in column {col}/{columns}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -527,15 +657,14 @@ mod tests {
         let times: Vec<_> = (0..4096).map(|index| index as f64).collect();
         let mut values = vec![0.0; 4096];
         values[2049] = 100.0;
-        series.append_samples(&times, &values);
+        replace_samples(&mut series, &times, &values);
 
         assert_eq!(series.points.len(), 4096, "full CSV data must be retained");
-        let overview = series.render_points(None, 256);
-        assert!(overview.len() <= 257);
+        let overview = series.render_points(0.0..=4095.0, 256);
+        assert!(overview.len() <= 4 * 256);
         assert!(overview.iter().any(|point| point.y == 100.0));
 
-        let zoomed = series.render_points(Some((2040.0, 2060.0)), 256);
-        assert!(zoomed.len() >= 21);
-        assert!(zoomed.iter().any(|point| point.y == 100.0));
+        let zoomed = series.render_points(2040.0..=2060.0, 256);
+        assert_eq!(&*zoomed, &series.points.as_slices().0[2039..=2061]);
     }
 }
