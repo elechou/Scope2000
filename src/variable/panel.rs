@@ -2516,6 +2516,80 @@ mod tests {
     }
 
     #[test]
+    fn history_book_right_edge_drags_to_resize() {
+        let ctx = egui::Context::default();
+        theme::setup_fonts_and_icons(&ctx);
+        theme::apply_theme(&ctx);
+        let run = panel_runner(&ctx);
+        let mut state = InspectorState::default();
+        state.set_descriptors(vec![param("speed")]);
+        assert!(insert_watch_names_at_row(&mut state, 0, &["speed".into()]));
+        state.history_panel.open = true;
+        let popup_rect = |out: &egui::FullOutput| {
+            out.shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Rect(r)
+                        if r.fill == theme::BG_BODY
+                            && r.corner_radius == egui::CornerRadius::same(9) =>
+                    {
+                        Some(r.rect)
+                    }
+                    _ => None,
+                })
+                .expect("history book should be open")
+        };
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        // Press `grab` points off the edge, drag to `x`, release, and return the new rect.
+        let drag_edge = |state: &mut InspectorState, grab: f32, x: f32| {
+            run(vec![], state);
+            let rect = popup_rect(&run(vec![], state).0);
+            let from = egui::pos2(rect.right() + grab, rect.center().y);
+            let to = egui::pos2(x, from.y);
+            run(vec![egui::Event::PointerMoved(from)], state);
+            run(vec![button(from, true)], state);
+            run(vec![egui::Event::PointerMoved(to)], state);
+            let (_, result) = run(vec![button(to, false)], state);
+            assert!(result.to_write.is_empty());
+            assert!(state.history_panel.open);
+            popup_rect(&run(vec![], state).0)
+        };
+
+        run(vec![], &mut state);
+        let full = popup_rect(&run(vec![], &mut state).0);
+        assert_eq!(full.right(), 896.0); // fills the 900 pt screen by default
+        assert_eq!(state.history_panel.width, None);
+
+        let narrow = drag_edge(&mut state, -2.0, 650.0);
+        assert_eq!((narrow.left(), narrow.right()), (full.left(), 650.0));
+        assert_eq!(narrow.y_range(), full.y_range());
+
+        // The outer half of the handle must resize too, not count as a click outside.
+        let wider = drag_edge(&mut state, 3.0, 750.0);
+        assert_eq!(wider.right(), 750.0);
+
+        // One whole column always stays visible, and the screen edge is the limit.
+        let min = drag_edge(&mut state, -2.0, 5.0);
+        assert!(min.width() > 34.0 && min.width() < narrow.width());
+        run(vec![], &mut state);
+        assert!(find_text_center(&run(vec![], &mut state).0, "Apply").is_some());
+        assert_eq!(drag_edge(&mut state, -2.0, 2000.0), full);
+
+        // Reopening keeps the chosen width.
+        drag_edge(&mut state, -2.0, 650.0);
+        state.history_panel.open = false;
+        run(vec![], &mut state);
+        state.history_panel.open = true;
+        run(vec![], &mut state);
+        assert_eq!(popup_rect(&run(vec![], &mut state).0), narrow);
+    }
+
+    #[test]
     fn state_popup_edits_previews_and_writes_selected_cells_in_sync() {
         let ctx = egui::Context::default();
         theme::setup_fonts_and_icons(&ctx);

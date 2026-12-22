@@ -60,6 +60,7 @@ impl ScopeApp {
             }
         }
         self.viewport.reset_layout();
+        self.inspector.history_panel.width = None;
         self.ui.pending_clear_dataframe = None;
         self.reset_text_import();
         self.add_dataframe_with(&names);

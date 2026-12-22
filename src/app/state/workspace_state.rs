@@ -184,6 +184,7 @@ pub(crate) struct LayoutState {
     pub data_panel_width: Option<f32>,
     pub selection_panel_width: Option<f32>,
     pub console_height: Option<f32>,
+    pub history_book_width: Option<f32>,
     pub show_script_window: bool,
     /// Outer rect of the Script Runner window (screen points).
     pub script_window_pos: Option<[f32; 2]>,
@@ -202,6 +203,7 @@ impl Default for LayoutState {
             data_panel_width: None,
             selection_panel_width: None,
             console_height: None,
+            history_book_width: None,
             show_script_window: false,
             script_window_pos: None,
             script_window_size: None,

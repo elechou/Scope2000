@@ -60,6 +60,8 @@ impl From<StoredColumn> for Column {
 pub struct HistoryPanel {
     pub(super) open: bool,
     pub(super) reveal_column: Option<usize>,
+    /// Width chosen by dragging the right edge; None = as wide as fits.
+    pub(crate) width: Option<f32>,
 }
 
 pub(super) fn parse_finite_f64(text: &str) -> Option<f64> {
@@ -247,7 +249,10 @@ impl InspectorState {
         }
         self.watch_vars.sort_by_key(|w| w.row);
         self.active_write_popup = None;
-        self.history_panel = HistoryPanel::default();
+        self.history_panel = HistoryPanel {
+            width: workspace.layout.history_book_width,
+            ..Default::default()
+        };
         self.state_history = workspace.state_history.clone();
         self.state_history.recent.truncate(LIMIT);
         self.watch_list_changed();
@@ -401,6 +406,7 @@ mod tests {
         h.edit(0, "motor.c", "NaN".into());
         h.selected.extend(defs.iter().map(|d| d.name.clone()));
         h.selected.insert("removed".into());
+        workspace.layout.history_book_width = Some(320.0);
         let saved = toml::to_string_pretty(&workspace).unwrap();
         let mut state = InspectorState::default();
         defs.reverse();
@@ -408,6 +414,7 @@ mod tests {
         state.restore_controller(&toml::from_str(&saved).unwrap());
         assert_eq!(state.watch_vars.len(), 3);
         assert_eq!(state.state_history.selected.len(), 3);
+        assert_eq!(state.history_panel.width, Some(320.0));
         let writes = state.planned_writes(0);
         assert_eq!(writes, vec![(1, 5.), (2, 4.)]);
         state.state_history.update_current(&defs, &writes);

@@ -324,6 +324,7 @@ impl ScopeApp {
         if self.workspace_watch_restored {
             workspace.watch = snapshot_watch_refs(&self.inspector);
             workspace.state_history = self.inspector.state_history.clone();
+            workspace.layout.history_book_width = self.inspector.history_panel.width;
         }
 
         workspace.csv_export = CsvExportConfig {

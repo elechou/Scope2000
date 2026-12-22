@@ -152,8 +152,17 @@ pub(super) fn show(
     }
     let screen = ui.ctx().content_rect();
     let left = controller.right() + VALUE_POPUP_GAP;
-    let width = (ARROW_WIDTH + LIMIT as f32 * value_w)
+    // Dragging the right edge shows fewer or more columns; it never leaves the
+    // screen, grows past the last column, or hides the first one.
+    let columns = inspector.state_history.pin_count() + LIMIT;
+    let max_width = (ARROW_WIDTH + columns as f32 * value_w)
         .min((screen.right() - left - 4.0).max(ARROW_WIDTH + 40.0));
+    let min_width = (ARROW_WIDTH + value_w).min(max_width);
+    let width = inspector
+        .history_panel
+        .width
+        .unwrap_or(ARROW_WIDTH + LIMIT as f32 * value_w)
+        .clamp(min_width, max_width);
     // Extend upward so the controller and history still share exact row positions.
     let rect = Rect::from_min_max(
         pos2(left, controller.top() - APPLY_HEIGHT),
@@ -164,7 +173,7 @@ pub(super) fn show(
         ui.painter_at(Rect::from_x_y_ranges(controller.x_range(), body.y_range()));
     let mut pin = None;
     let mut note_popup = None;
-    popup()
+    let resize = popup()
         .fixed_pos(rect.min)
         .default_size(rect.size())
         .constrain(false)
@@ -252,7 +261,8 @@ pub(super) fn show(
                             .update_current(&inspector.descriptors, &plan);
                         writes.extend_from_slice(&plan);
                     }
-                    if apply.contains_pointer() {
+                    // Not `contains_pointer`: the resize handle may cover a cut-off button.
+                    if apply.hovered() {
                         ui.painter().rect_filled(
                             Rect::from_x_y_ranges(x_range, body.y_range()),
                             0.0,
@@ -344,7 +354,19 @@ pub(super) fn show(
                 (1.0_f32, theme::SEPARATOR),
                 egui::StrokeKind::Inside,
             );
-        });
+
+            // Last, so the handle stays above the cells at the right edge.
+            let resize = resize_handle(ui, rect);
+            if resize.dragged()
+                && let Some(pointer) = ui.ctx().pointer_latest_pos()
+            {
+                inspector.history_panel.width =
+                    Some((pointer.x - left).clamp(min_width, max_width));
+                ui.ctx().request_repaint();
+            }
+            resize
+        })
+        .inner;
 
     if let Some(index) = pin {
         inspector.history_panel.reveal_column = inspector.state_history.toggle_pin(index);
@@ -355,6 +377,7 @@ pub(super) fn show(
             || i.pointer.any_pressed()
                 && i.pointer.interact_pos().is_some_and(|p| {
                     !rect.contains(p)
+                        && !resize.is_pointer_button_down_on()
                         && !controller.contains(p)
                         && !anchor.contains(p)
                         && !note_popup.is_some_and(|r| r.contains(p))
@@ -362,6 +385,29 @@ pub(super) fn show(
     }) {
         inspector.history_panel.open = false;
     }
+}
+
+fn resize_handle(ui: &Ui, popup: Rect) -> egui::Response {
+    let grab = ui.style().interaction.resize_grab_radius_side;
+    let response = ui.interact(
+        Rect::from_x_y_ranges(popup.right() - grab..=popup.right() + grab, popup.y_range()),
+        ui.scope_id().with("history_resize_handle"),
+        egui::Sense::click_and_drag(),
+    );
+    if response.hovered() || response.dragged() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+    }
+    if let Some(stroke) =
+        theme::table_column_interaction_stroke(response.hovered(), response.dragged())
+    {
+        // Stop short of the rounded corners.
+        ui.painter().vline(
+            popup.right() - theme::TABLE_SEPARATOR_OFFSET,
+            popup.top() + 9.0..=popup.bottom() - 9.0,
+            stroke,
+        );
+    }
+    response
 }
 
 fn header_layout(ui: &Ui, header: Rect) -> (Rect, Rect) {
