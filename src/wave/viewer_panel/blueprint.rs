@@ -347,25 +347,31 @@ pub fn show_blueprint(
                     };
                     let text_color = text_color.gamma_multiply(row_alpha);
                     let picker_open = is_var_picker_open(ui.ctx(), &picker, 0);
-                    let plus_hovered = plus_resp.as_ref().is_some_and(|resp| resp.hovered());
-                    if picker_open || (plus_hovered && !drag_in_flight) {
+                    let over_plus =
+                        plus_resp.as_ref().is_some_and(|resp| resp.hovered()) && !drag_in_flight;
+                    // Like the row buttons below: only drawn while the bar is
+                    // hovered. It also stays while its picker is open.
+                    let show_plus = picker_open || over_plus || (resp.hovered() && !drag_in_flight);
+                    if picker_open || over_plus {
                         ui.painter().rect_filled(
                             plus_rect.shrink2(egui::vec2(0.0, 2.0)),
                             3.0,
                             theme::WIDGET_ACTIVE,
                         );
                     }
-                    ui.painter().text(
-                        plus_rect.center(),
-                        egui::Align2::CENTER_CENTER,
-                        GLYPH_PLUS,
-                        egui::FontId::proportional(11.0),
-                        if plus_resp.is_some() {
-                            text_color
-                        } else {
-                            text_color.gamma_multiply(0.4)
-                        },
-                    );
+                    if show_plus {
+                        ui.painter().text(
+                            plus_rect.center(),
+                            egui::Align2::CENTER_CENTER,
+                            GLYPH_PLUS,
+                            egui::FontId::proportional(11.0),
+                            if plus_resp.is_some() {
+                                text_color
+                            } else {
+                                text_color.gamma_multiply(0.4)
+                            },
+                        );
+                    }
                     let icon_pos = egui::pos2(
                         rect.left() + 6.0,
                         rect.center().y - theme::ICON_SIZE.y / 2.0,
@@ -378,7 +384,11 @@ pub fn show_blueprint(
                             .tint(text_color),
                     );
                     // A long title stops at the button instead of running under it.
-                    let title_clip = rect.with_max_x(plus_rect.left());
+                    let title_clip = if show_plus {
+                        rect.with_max_x(plus_rect.left())
+                    } else {
+                        rect
+                    };
                     let title_painter = ui
                         .painter()
                         .with_clip_rect(ui.clip_rect().intersect(title_clip));
@@ -1091,8 +1101,16 @@ mod tests {
 
         frame(vec![], true, &mut selection);
         let out = frame(vec![], true, &mut selection);
-        let plus = find(&out, GLYPH_PLUS).expect("plus button");
-        assert!(plus.x > find(&out, "Time Series 1").expect("title").x);
+        let title = find(&out, "Time Series 1").expect("title");
+        assert_eq!(find(&out, GLYPH_PLUS), None, "hidden until hovered");
+        let hover = |pos| vec![egui::Event::PointerMoved(pos)];
+        frame(hover(title), true, &mut selection);
+        let out = frame(vec![], true, &mut selection);
+        let plus = find(&out, GLYPH_PLUS).expect("plus button on hover");
+        assert!(plus.x > title.x);
+        frame(hover(plus), true, &mut selection);
+        let out = frame(vec![], true, &mut selection);
+        assert!(find(&out, GLYPH_PLUS).is_some(), "stays under the pointer");
         assert_eq!(find(&out, "speed"), None);
         // Without permission to edit the layout it is part of the title bar.
         let picker = VarPickerOwner::WaveLayout(wave);
@@ -1104,11 +1122,18 @@ mod tests {
 
         frame(vec![], true, &mut selection);
         frame(click(plus), true, &mut selection);
-        frame(vec![], true, &mut selection);
+        let away = pos2(390., 590.);
+        frame(hover(away), true, &mut selection);
         let out = frame(vec![], true, &mut selection);
+        assert!(
+            find(&out, GLYPH_PLUS).is_some(),
+            "stays while the picker is open"
+        );
         let speed = find(&out, "speed").expect("variable in the picker");
         frame(click(speed), true, &mut selection);
-        frame(vec![], true, &mut selection);
+        frame(hover(away), true, &mut selection);
+        let out = frame(vec![], true, &mut selection);
+        assert_eq!(find(&out, GLYPH_PLUS), None, "hidden again");
 
         assert_eq!(
             selection,
