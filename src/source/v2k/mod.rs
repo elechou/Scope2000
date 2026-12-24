@@ -1573,6 +1573,52 @@ mod tests {
     }
 
     #[test]
+    fn cal_read_answer_names_the_tables_that_asked() {
+        // read_seq 42, two values, padding, then the value bits.
+        let mut payload = vec![42, 0, 0, 0, 2, 0, 0, 0];
+        payload.extend(1.5f32.to_bits().to_le_bytes());
+        payload.extend(2.5f32.to_bits().to_le_bytes());
+        let response = codec::encode_frame(codec::message::CAL_READ | 0x80, 1, &payload);
+        let (event_tx, event_rx) = mpsc::channel();
+        let mut session = session(vec![response], device_info(0, 1, CAP_ENUM));
+        let asked = ReadTarget::Views(vec![crate::variable::InspectorView::Controller]);
+        let before = Local::now();
+        let command = SourceCommand::Catalog {
+            build_hash: 0,
+            command: CatalogCommand::ReadValues {
+                reads: [7, 3]
+                    .map(|descriptor_index| ValueRead {
+                        descriptor_index,
+                        var: VarRef {
+                            addr: 0xB000,
+                            ty: VarType::F32,
+                        },
+                    })
+                    .to_vec(),
+                target: asked.clone(),
+            },
+        };
+
+        session
+            .handle_command(command, &event_tx)
+            .expect("CAL_READ succeeds");
+        let Ok(SourceEvent::Values {
+            read_sequence,
+            indexes,
+            values,
+            target,
+            received_at,
+        }) = event_rx.try_recv()
+        else {
+            panic!("expected the values");
+        };
+        assert_eq!((read_sequence, indexes), (42, vec![7, 3]));
+        assert_eq!(values, [1.5f32, 2.5].map(f32::to_bits));
+        assert_eq!(target, asked);
+        assert!(received_at >= before);
+    }
+
+    #[test]
     fn cal_read_nak_is_reported_as_device_nak() {
         let response = codec::encode_frame(
             codec::message::CAL_READ | 0x80,

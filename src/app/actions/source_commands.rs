@@ -1248,6 +1248,61 @@ mod tests {
     }
 
     #[test]
+    fn views_sharing_a_variable_are_polled_at_their_own_pace() {
+        use crate::variable::test_support::param;
+
+        let mut harness = test_harness(None);
+        let app = &mut harness.app;
+        app.inspector.set_descriptors(vec![param("a"), param("b")]);
+        app.viewport.tree = egui_tiles::Tree::empty(egui::Id::unique("pace_test"));
+        let [fast, slow] = [(&["a"][..], 0.1), (&["a", "b"], 0.4)].map(|(vars, interval)| {
+            let id = app.add_pane(PaneKind::Dataframe);
+            let Some(egui_tiles::Tile::Pane(pane)) = app.viewport.tree.tiles.get_mut(id) else {
+                unreachable!()
+            };
+            for var in vars {
+                pane.add_series((*var).into(), egui::Color32::WHITE);
+            }
+            pane.properties.dataframe.refresh_interval_secs = interval;
+            InspectorView::Dataframe(id)
+        });
+        let first = poll(&mut harness).remove(0);
+        answer(&mut harness, first, 0.0);
+
+        // One second in steps of 50 ms, with a device that answers every read.
+        let (mut fast_reads, mut slow_reads) = (0, 0);
+        for _ in 0..20 {
+            for due in harness.app.watch_reads.due.values_mut() {
+                *due -= Duration::from_millis(50);
+            }
+            for (indexes, target) in poll(&mut harness) {
+                let ReadTarget::Views(views) = &target else {
+                    panic!("nothing asked for a full refresh");
+                };
+                fast_reads += usize::from(views.contains(&fast));
+                slow_reads += usize::from(views.contains(&slow));
+                // `b` is only read for the table that shows it.
+                assert_eq!(indexes.contains(&1), views.contains(&slow));
+                answer(&mut harness, (indexes, target), 1.0);
+            }
+        }
+        assert_eq!(slow_reads, 2);
+        assert!((10..=12).contains(&fast_reads), "{fast_reads} fast reads");
+
+        // The readback after a write is for everyone. An untitled demo firmware
+        // accepts none.
+        harness.app.hardware.info.as_mut().unwrap().project_name = "pace".to_owned();
+        harness.app.write_variables(vec![(0, 2.0)]);
+        let readback = drain_catalog_commands(&harness.commands)
+            .into_iter()
+            .find_map(|command| match command {
+                CatalogCommand::ReadValues { target, .. } => Some(target),
+                _ => None,
+            });
+        assert_eq!(readback, Some(ReadTarget::AllViews));
+    }
+
+    #[test]
     fn a_new_catalog_does_not_mix_up_what_the_tables_show() {
         let mut harness = test_harness(None);
         harness.app.inspector.watch_vars.push(watch("signal", 0, 0));
