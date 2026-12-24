@@ -1244,7 +1244,14 @@ pub fn dock_toggle_labeled(
     if active {
         btn = btn.fill(SELECT_BG);
     }
-    let response = ui.add(btn).on_hover_text(tooltip);
+    let response = ui
+        .scope(|ui| {
+            // The menu bar pads its buttons by 2 px, too tight for the fill.
+            ui.spacing_mut().button_padding.x = 8.0;
+            ui.add(btn)
+        })
+        .inner
+        .on_hover_text(tooltip);
     // `Button::fill` overrides egui's own hover effect, so the pressed state
     // paints its own: a light wash over the blue, same layer, drawn after.
     if active && response.hovered() {
