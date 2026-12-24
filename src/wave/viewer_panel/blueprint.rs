@@ -195,9 +195,11 @@ pub fn show_blueprint(
                 // Custom header bar
                 let desired = egui::vec2(ui.available_width(), 24.0);
                 let (rect, resp) = ui.allocate_exact_size(desired, egui::Sense::click_and_drag());
+                // Same column as the eye button of the variable rows below.
+                let plus_size = egui::vec2(20.0, rect.height());
                 let plus_rect = egui::Rect::from_min_size(
-                    egui::pos2(rect.left() + 2.0, rect.top()),
-                    egui::vec2(20.0, rect.height()),
+                    egui::pos2(rect.right() - 4.0 - plus_size.x, rect.top()),
+                    plus_size,
                 );
                 let plus_resp = can_edit_variable_refs.then(|| {
                     ui.interact(
@@ -365,7 +367,7 @@ pub fn show_blueprint(
                         },
                     );
                     let icon_pos = egui::pos2(
-                        plus_rect.right() + 4.0,
+                        rect.left() + 6.0,
                         rect.center().y - theme::ICON_SIZE.y / 2.0,
                     );
                     let icon_rect = egui::Rect::from_min_size(icon_pos, theme::ICON_SIZE);
@@ -375,7 +377,12 @@ pub fn show_blueprint(
                             .fit_to_exact_size(theme::ICON_SIZE)
                             .tint(text_color),
                     );
-                    ui.painter().text(
+                    // A long title stops at the button instead of running under it.
+                    let title_clip = rect.with_max_x(plus_rect.left());
+                    let title_painter = ui
+                        .painter()
+                        .with_clip_rect(ui.clip_rect().intersect(title_clip));
+                    title_painter.text(
                         egui::pos2(icon_rect.right() + 4.0, rect.center().y),
                         egui::Align2::LEFT_CENTER,
                         &title,
@@ -1085,7 +1092,7 @@ mod tests {
         frame(vec![], true, &mut selection);
         let out = frame(vec![], true, &mut selection);
         let plus = find(&out, GLYPH_PLUS).expect("plus button");
-        assert!(plus.x < find(&out, "Time Series 1").expect("title").x);
+        assert!(plus.x > find(&out, "Time Series 1").expect("title").x);
         assert_eq!(find(&out, "speed"), None);
         // Without permission to edit the layout it is part of the title bar.
         let picker = VarPickerOwner::WaveLayout(wave);
