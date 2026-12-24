@@ -318,6 +318,11 @@ fn show_pane_selection(
                             .suffix(" s"),
                     );
                     ui.end_row();
+
+                    prop_label(ui, "Flash");
+                    ui.checkbox(&mut props.dataframe.flash_changes, "")
+                        .on_hover_text("Briefly highlight values when they change");
+                    ui.end_row();
                 });
         });
 
@@ -444,6 +449,7 @@ fn show_pane_selection(
         if let Some(egui_tiles::Tile::Pane(p)) = vp.tree.tiles.get_mut(tile_id) {
             p.properties.dataframe.auto_refresh = props.dataframe.auto_refresh;
             p.properties.dataframe.refresh_interval_secs = props.dataframe.refresh_interval_secs;
+            p.properties.dataframe.flash_changes = props.dataframe.flash_changes;
             p.properties.dataframe.float_decimals = props.dataframe.float_decimals;
             p.properties.dataframe.float_scientific = props.dataframe.float_scientific;
             p.properties.dataframe.width_ratio = props.dataframe.width_ratio;

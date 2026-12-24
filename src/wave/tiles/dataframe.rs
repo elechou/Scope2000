@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::time::Duration;
 
 use eframe::egui;
 use egui_extras::{Column, TableBuilder};
@@ -10,8 +11,8 @@ use crate::theme;
 use crate::variable::InspectorView;
 use crate::variable::panel::{
     NameKind, TRAILING_EMPTY_ROWS, VarPickerAction, VarPickerOwner, clear_var_picker,
-    format_scientific_short, format_short_value, is_var_picker_open, show_var_picker_popup,
-    table_name_cell, toggle_var_picker,
+    format_scientific_short, format_short_value, is_var_picker_open, paint_value_flash,
+    show_var_picker_popup, table_name_cell, toggle_var_picker,
 };
 use crate::wave::dnd::{self, DragSource, DragSurface, DropAction, DropFeedback, VarDragPayload};
 use crate::wave::pane::{self, DataframeProperties, SeriesConfig, ViewPane};
@@ -528,6 +529,7 @@ fn paint_value_cell(
     height: f32,
     draggable: bool,
     text_color: egui::Color32,
+    flash_age: Option<Duration>,
 ) -> egui::Response {
     let sense = if draggable {
         egui::Sense::click_and_drag()
@@ -536,6 +538,11 @@ fn paint_value_cell(
     };
     let (rect, response) =
         ui.allocate_exact_size(egui::vec2(ui.available_width().max(0.0), height), sense);
+    if let Some(age) = flash_age
+        && ui.is_rect_visible(rect)
+    {
+        paint_value_flash(ui, rect, age, 1.0);
+    }
     if let Some(text) = text
         && ui.is_rect_visible(rect)
     {
@@ -618,6 +625,7 @@ impl<'a> MyTilesDelegate<'a> {
         let num_cols = pane.properties.dataframe.column_count;
         let float_decimals = pane.properties.dataframe.float_decimals;
         let float_scientific = pane.properties.dataframe.float_scientific;
+        let flash_changes = pane.properties.dataframe.flash_changes;
         let view = InspectorView::Dataframe(tile_id);
         let can_edit_refs = self.can_edit_variable_refs;
 
@@ -761,6 +769,9 @@ impl<'a> MyTilesDelegate<'a> {
                                 } else {
                                     theme::TEXT_DEFAULT
                                 };
+                                let flash_age = descriptor_index
+                                    .filter(|_| flash_changes)
+                                    .and_then(|i| self.inspector.flash_age(view, i));
                                 let mut value_btn_resp = None;
                                 let value_cell_resp = row
                                     .col(|ui| {
@@ -770,6 +781,7 @@ impl<'a> MyTilesDelegate<'a> {
                                             DATAFRAME_ROW_H,
                                             can_edit_refs && series_at_cell.is_some(),
                                             value_color,
+                                            flash_age,
                                         ));
                                     })
                                     .1;
@@ -1955,6 +1967,72 @@ mod tests {
         assert_eq!(refresh.requested, Some(TileId::from_u64(42)));
         run_frame(click(toggle_rect.center()), &mut refresh);
         assert!(!pane.properties.dataframe.auto_refresh);
+    }
+
+    #[test]
+    fn changed_values_flash_only_when_enabled() {
+        let ctx = egui::Context::default();
+        theme::setup_fonts_and_icons(&ctx);
+        theme::apply_theme(&ctx);
+        let tile_id = TileId::from_u64(5);
+        let all = crate::source::ReadTarget::AllViews;
+        let mut inspector = InspectorState::default();
+        inspector.set_descriptors(vec![param("alpha")]);
+        inspector.set_views(&[crate::variable::ViewSchedule {
+            view: InspectorView::Dataframe(tile_id),
+            interval_ms: None,
+            vars: vec![0],
+        }]);
+        inspector.update_values(&[0], vec![1f32.to_bits()], &all);
+        inspector.update_values(&[0], vec![2f32.to_bits()], &all);
+
+        let mut pane = ViewPane::new("Live", PaneKind::Dataframe);
+        apply_dataframe_pick(&mut pane, 0, 0, &["alpha".into()]);
+        let data = PlotData::new(10);
+        let value_is_highlighted = |pane: &mut ViewPane| {
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let mut delegate = MyTilesDelegate {
+                    data: &data,
+                    inspector: &inspector,
+                    refresh: &mut DataframeRefresh {
+                        enabled: true,
+                        requested: None,
+                    },
+                    selection: &mut Selection::None,
+                    drop_hover_tile: None,
+                    drop_hover_is_internal_move: false,
+                    highlight_var: None,
+                    hovered_plot_var: None,
+                    pending_cross_pane_move: None,
+                    drop_feedback: None,
+                    time_axis_sync_group: None,
+                    scope_channel_limit: 32,
+                    scope_channel_names: Default::default(),
+                    can_edit_variable_refs: true,
+                };
+                let _ = delegate.pane_ui(ui, tile_id, pane);
+            });
+            out.textures_delta.clear();
+            let value = out
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text() == "2" => {
+                        Some(t.visual_bounding_rect().center())
+                    }
+                    _ => None,
+                })
+                .expect("value cell");
+            out.shapes.iter().any(|s| {
+                matches!(&s.shape, egui::Shape::Rect(r)
+                    if r.rect.contains(value)
+                        && r.fill.a() > 0
+                        && r.fill == egui::Color32::from_white_alpha(r.fill.a()))
+            })
+        };
+        assert!(!value_is_highlighted(&mut pane));
+        pane.properties.dataframe.flash_changes = true;
+        assert!(value_is_highlighted(&mut pane));
     }
 
     #[test]

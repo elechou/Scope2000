@@ -74,7 +74,8 @@ dragging, and a Dataframe can collect every variable a pasted text mentions.
   states as columns that can be edited, annotated, pinned, and re-applied for
   the selected rows in one parameter commit (at most 32 writes).
 - **Dataframe** panes show live values in up to eight column pairs, each pane
-  with its own auto-refresh switch, refresh interval and number format.
+  with its own auto-refresh switch, refresh interval and number format. It can
+  briefly highlight values that change, like the Variable Controller does.
 
 Controller rows and variables named in the CSV filename template refresh every
 second. Each Dataframe refreshes at its own interval (0.1 s and up) while its

@@ -164,6 +164,8 @@ pub struct DataframeProperties {
     pub auto_refresh: bool,
     /// Auto-refresh polling interval in seconds.
     pub refresh_interval_secs: f32,
+    /// Highlight values when they change, like the Variable Controller does.
+    pub flash_changes: bool,
     /// Fixed decimal places for floating-point values (`None` = natural digits).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub float_decimals: Option<usize>,
@@ -184,6 +186,7 @@ impl Default for DataframeProperties {
             width_ratio: DATAFRAME_DEFAULT_WIDTH_RATIO,
             auto_refresh: true,
             refresh_interval_secs: DATAFRAME_DEFAULT_REFRESH_INTERVAL_SECS,
+            flash_changes: false,
             float_decimals: None,
             float_scientific: false,
             auto_arrange_keep_structs: true,
