@@ -177,7 +177,10 @@ pub(crate) struct WatchRef {
 pub(crate) struct LayoutState {
     pub tree_json: Option<String>,
     pub blueprint_order: Vec<u64>,
-    pub varmap_continuous_refresh: bool,
+    /// Read only from older workspaces, which had one auto-refresh switch for
+    /// all Dataframes. It is now saved with each of them, inside `tree_json`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub varmap_continuous_refresh: Option<bool>,
     pub show_wave_panel: bool,
     pub show_console_panel: bool,
     pub show_selection_panel: bool,
@@ -196,7 +199,7 @@ impl Default for LayoutState {
         Self {
             tree_json: None,
             blueprint_order: Vec::new(),
-            varmap_continuous_refresh: true,
+            varmap_continuous_refresh: None,
             show_wave_panel: true,
             show_console_panel: false,
             show_selection_panel: true,
@@ -310,19 +313,6 @@ var_name = "control_ticks"
         let restored: AppConfig = toml::from_str(&text).unwrap();
 
         assert_eq!(restored.voltage_protect, config.voltage_protect);
-    }
-
-    #[test]
-    fn workspace_layout_defaults_to_continuous_varmap_refresh() {
-        let workspace: WorkspaceState = toml::from_str(
-            r#"
-[layout]
-varmap_split = 0.42
-"#,
-        )
-        .unwrap();
-
-        assert!(workspace.layout.varmap_continuous_refresh);
     }
 
     #[test]

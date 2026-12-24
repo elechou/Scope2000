@@ -74,12 +74,15 @@ dragging, and a Dataframe can collect every variable a pasted text mentions.
   states as columns that can be edited, annotated, pinned, and re-applied for
   the selected rows in one parameter commit (at most 32 writes).
 - **Dataframe** panes show live values in up to eight column pairs, each pane
-  with its own refresh interval and number format.
+  with its own auto-refresh switch, refresh interval and number format.
 
 Controller rows and variables named in the CSV filename template refresh every
-second. Dataframe rows refresh at their pane's interval (0.1 s and up) unless
-auto-refresh is switched off. A periodic read that is still unanswered holds
-back the next one, so a slow link skips refreshes instead of queueing them.
+second. Each Dataframe refreshes at its own interval (0.1 s and up) while its
+auto-refresh is on; its refresh button reads that table alone. A variable shown
+in several tables changes in each at that table's pace. Connecting, parameter
+writes and Controller edits refresh all tables. A periodic read that is still
+unanswered holds back the next one, so a slow link skips refreshes instead of
+queueing them.
 
 A variable that the connected firmware no longer publishes keeps its place,
 shown in red, until the variable returns or is cleared from the Variable List.

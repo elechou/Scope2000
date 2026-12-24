@@ -7,6 +7,7 @@ use egui_tiles::TileId;
 use super::MyTilesDelegate;
 use crate::source::VarType;
 use crate::theme;
+use crate::variable::InspectorView;
 use crate::variable::panel::{
     NameKind, TRAILING_EMPTY_ROWS, VarPickerAction, VarPickerOwner, clear_var_picker,
     format_scientific_short, format_short_value, is_var_picker_open, show_var_picker_popup,
@@ -250,7 +251,7 @@ fn show_dataframe_refresh_overlay(
     ui: &mut egui::Ui,
     tile_id: TileId,
     pane_rect: egui::Rect,
-    interval_text: &str,
+    props: &mut DataframeProperties,
     refresh: &mut super::DataframeRefresh,
 ) {
     if pane_rect.width() <= 0.0 || pane_rect.height() <= 0.0 {
@@ -307,15 +308,17 @@ fn show_dataframe_refresh_overlay(
     let frame_resp = frame.show(&mut overlay_ui, |ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         ui.add_enabled_ui(refresh.enabled, |ui| {
-            let btn_label = format!("{interval_text}s");
-            ui.toggle_value(&mut refresh.continuous, btn_label)
-                .on_hover_text(format!("Auto-refresh every {interval_text} s"));
+            let interval_text = format_interval_secs(props.refresh_interval_secs);
+            ui.toggle_value(&mut props.auto_refresh, format!("{interval_text}s"))
+                .on_hover_text(format!(
+                    "Auto-refresh this Dataframe every {interval_text} s"
+                ));
             if ui
                 .button("\u{f021}")
-                .on_hover_text("Refresh all Dataframes now")
+                .on_hover_text("Refresh this Dataframe now")
                 .clicked()
             {
-                refresh.requested = true;
+                refresh.requested = Some(tile_id);
             }
         });
     });
@@ -615,7 +618,7 @@ impl<'a> MyTilesDelegate<'a> {
         let num_cols = pane.properties.dataframe.column_count;
         let float_decimals = pane.properties.dataframe.float_decimals;
         let float_scientific = pane.properties.dataframe.float_scientific;
-        let interval_text = format_interval_secs(pane.properties.dataframe.refresh_interval_secs);
+        let view = InspectorView::Dataframe(tile_id);
         let can_edit_refs = self.can_edit_variable_refs;
 
         let mut cells: HashMap<(usize, usize), usize> = HashMap::new();
@@ -739,7 +742,7 @@ impl<'a> MyTilesDelegate<'a> {
                                 let value_text = series_at_cell.map(|_| {
                                     if let Some(index) = descriptor_index {
                                         self.inspector
-                                            .measured(index)
+                                            .shown(view, index)
                                             .map(|value| {
                                                 format_dataframe_value(
                                                     value,
@@ -951,7 +954,13 @@ impl<'a> MyTilesDelegate<'a> {
                 }
             });
 
-        show_dataframe_refresh_overlay(ui, tile_id, saved_pane_rect, &interval_text, self.refresh);
+        show_dataframe_refresh_overlay(
+            ui,
+            tile_id,
+            saved_pane_rect,
+            &mut pane.properties.dataframe,
+            self.refresh,
+        );
 
         let mut focus_picker_filter = false;
         if let Some((col_idx, row_idx, rect)) = toggle_picker {
@@ -1087,8 +1096,7 @@ mod tests {
         let data = PlotData::new(10);
         let mut refresh = DataframeRefresh {
             enabled: true,
-            continuous: true,
-            requested: false,
+            requested: None,
         };
         let mut frame = |events, pane: &mut ViewPane, inspector: &mut InspectorState| {
             let input = egui::RawInput {
@@ -1180,7 +1188,11 @@ mod tests {
                 assert_eq!(pane.series.len(), 1, "{:?}", pane.kind);
                 assert_eq!(pane.series[0].var_name, "motor_speed");
                 if pane.kind == PaneKind::Dataframe {
-                    inspector.update_values(&[0], vec![1.2345f32.to_bits()]);
+                    inspector.update_values(
+                        &[0],
+                        vec![1.2345f32.to_bits()],
+                        &crate::source::ReadTarget::AllViews,
+                    );
                     let output = frame(vec![], &mut pane, &mut inspector);
                     assert!(output.shapes.iter().any(|shape| matches!(
                         &shape.shape, egui::Shape::Text(t) if t.galley.text() == "1.2345"
@@ -1682,8 +1694,7 @@ mod tests {
         let data = PlotData::new(10);
         let mut refresh = DataframeRefresh {
             enabled: true,
-            continuous: true,
-            requested: false,
+            requested: None,
         };
         let mut selection = Selection::None;
         let mut frame = |events, pane: &mut ViewPane| {
@@ -1867,8 +1878,7 @@ mod tests {
         let data = PlotData::new(10);
         let mut refresh = DataframeRefresh {
             enabled: true,
-            continuous: true,
-            requested: false,
+            requested: None,
         };
         let mut selection = Selection::None;
 
@@ -1942,9 +1952,9 @@ mod tests {
         };
 
         run_frame(click(refresh_rect.center()), &mut refresh);
-        assert!(refresh.requested);
+        assert_eq!(refresh.requested, Some(TileId::from_u64(42)));
         run_frame(click(toggle_rect.center()), &mut refresh);
-        assert!(!refresh.continuous);
+        assert!(!pane.properties.dataframe.auto_refresh);
     }
 
     #[test]
@@ -1964,8 +1974,7 @@ mod tests {
         let data = PlotData::new(10);
         let mut refresh = DataframeRefresh {
             enabled: true,
-            continuous: true,
-            requested: false,
+            requested: None,
         };
         let mut selection = Selection::None;
         let tile_id = TileId::from_u64(77);
@@ -2071,8 +2080,7 @@ mod tests {
         let data = PlotData::new(10);
         let mut refresh = DataframeRefresh {
             enabled: true,
-            continuous: true,
-            requested: false,
+            requested: None,
         };
         let mut selection = Selection::None;
         let tile_id = TileId::from_u64(78);
@@ -2207,8 +2215,7 @@ mod tests {
         let data = PlotData::new(10);
         let mut refresh = DataframeRefresh {
             enabled: true,
-            continuous: true,
-            requested: false,
+            requested: None,
         };
         let mut selection = Selection::None;
         let tile_id = TileId::from_u64(88);

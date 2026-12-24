@@ -6,9 +6,36 @@ pub use history::StateHistory;
 
 use std::cmp::Ordering;
 use std::collections::HashMap;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use crate::source::{CAL_READ_MAX, ParamWrite, ValueRead, VarDescriptor};
+use crate::source::{CAL_READ_MAX, ParamWrite, ReadTarget, ValueRead, VarDescriptor};
+
+const VALUE_FLASH_DURATION: Duration = Duration::from_millis(800);
+
+/// A table of live values. Each one refreshes at its own pace, also when two
+/// of them show the same variable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum InspectorView {
+    Controller,
+    Dataframe(egui_tiles::TileId),
+}
+
+/// What a view shows and how often it is polled (`None` = only on request).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ViewSchedule {
+    pub view: InspectorView,
+    pub interval_ms: Option<u64>,
+    /// Indexes into `InspectorState::descriptors`, each once.
+    pub vars: Vec<usize>,
+}
+
+/// What a view currently shows for one variable.
+#[derive(Default, Clone, Copy)]
+struct ShownValue {
+    /// `None` until the first reading taken for this view.
+    value: Option<f64>,
+    flashed_at: Option<Instant>,
+}
 
 #[derive(Debug, Clone)]
 pub enum DescriptorEntry {
@@ -69,32 +96,26 @@ pub struct InspectorState {
     pub descriptors: Vec<VarDescriptor>,
     /// Name lookup into `descriptors`, rebuilt with every catalog.
     descriptor_indices: HashMap<String, usize>,
-    /// Union of the variables in all Dataframe panes.
-    pub pinned: Vec<usize>,
     /// Variable Controller entries, sorted by row.
     pub watch_vars: Vec<WatchEntry>,
     pub state_history: StateHistory,
     pub history_panel: history::HistoryPanel,
     /// Row whose value-write popup is currently open.
     pub active_write_popup: Option<usize>,
+    /// Newest value of each variable, whichever read it came from. The tables
+    /// show [`Self::shown`] instead.
     pub values: Vec<Option<f64>>,
-    /// Keyed by descriptor so the highlight follows the variable across rows.
-    value_flashes: HashMap<usize, Instant>,
+    /// Keyed by descriptor so a highlight follows the variable across rows.
+    views: HashMap<InspectorView, HashMap<usize, ShownValue>>,
 }
 
 impl InspectorState {
     pub fn set_descriptors(&mut self, descriptors: Vec<VarDescriptor>) {
-        let pinned_names: Vec<String> = self
-            .pinned
-            .iter()
-            .filter_map(|&index| self.descriptors.get(index).map(|d| d.name.clone()))
-            .collect();
-
         self.entries = build_descriptor_tree_filtered(&descriptors, VarDescriptor::is_user);
         self.system_entries =
             build_descriptor_tree_filtered(&descriptors, |descriptor| !descriptor.is_user());
         self.values = vec![None; descriptors.len()];
-        self.value_flashes.clear();
+        self.views.clear();
         self.descriptor_indices.clear();
         for (index, descriptor) in descriptors.iter().enumerate() {
             self.descriptor_indices
@@ -103,10 +124,6 @@ impl InspectorState {
         }
         self.descriptors = descriptors;
 
-        self.pinned = pinned_names
-            .iter()
-            .filter_map(|name| self.index_by_name(name))
-            .collect();
         // A variable the new catalog no longer has keeps its row; the table
         // shows it as dangling until it returns or is cleared.
         for watch in &mut self.watch_vars {
@@ -128,7 +145,6 @@ impl InspectorState {
 
     /// Drop everything restored from a project workspace, keeping the catalog.
     pub fn clear_workspace_refs(&mut self) {
-        self.pinned.clear();
         self.watch_vars.clear();
         self.state_history = StateHistory::default();
         self.history_panel = history::HistoryPanel::default();
@@ -193,7 +209,60 @@ impl InspectorState {
             .and_then(|index| self.measured(index))
     }
 
-    pub fn update_values(&mut self, indexes: &[usize], values: Vec<u32>) {
+    /// Declare which variables each view shows. Values already on screen stay.
+    pub fn set_views(&mut self, schedules: &[ViewSchedule]) {
+        let unchanged = self.views.len() == schedules.len()
+            && schedules.iter().all(|schedule| {
+                self.views.get(&schedule.view).is_some_and(|shown| {
+                    shown.len() == schedule.vars.len()
+                        && schedule.vars.iter().all(|index| shown.contains_key(index))
+                })
+            });
+        if unchanged {
+            return;
+        }
+        let old = std::mem::take(&mut self.views);
+        self.views = schedules
+            .iter()
+            .map(|schedule| {
+                let shown = old.get(&schedule.view);
+                let vars = schedule
+                    .vars
+                    .iter()
+                    .map(|&index| {
+                        let value = shown.and_then(|shown| shown.get(&index)).copied();
+                        (index, value.unwrap_or_default())
+                    })
+                    .collect();
+                (schedule.view, vars)
+            })
+            .collect();
+    }
+
+    /// What `view` shows: the last value read for it or, until there is one,
+    /// the newest from any read.
+    pub fn shown(&self, view: InspectorView, index: usize) -> Option<f64> {
+        self.views
+            .get(&view)
+            .and_then(|vars| vars.get(&index)?.value)
+            .or_else(|| self.measured(index))
+    }
+
+    fn flash(&mut self, view: InspectorView, index: usize) {
+        let vars = self.views.entry(view).or_default();
+        vars.entry(index).or_default().flashed_at = Some(Instant::now());
+    }
+
+    /// Time since the value last changed in `view`, while its highlight is
+    /// still fading out.
+    pub(crate) fn flash_age(&self, view: InspectorView, index: usize) -> Option<Duration> {
+        let age = self.views.get(&view)?.get(&index)?.flashed_at?.elapsed();
+        (age < VALUE_FLASH_DURATION).then_some(age)
+    }
+
+    /// Store the values of a read, and show them in the views it was
+    /// `target`ed at.
+    pub fn update_values(&mut self, indexes: &[usize], values: Vec<u32>, target: &ReadTarget) {
         let now = Instant::now();
         for (&index, bits) in indexes.iter().zip(values.into_iter()) {
             let Some(descriptor) = self.descriptors.get(index) else {
@@ -202,11 +271,23 @@ impl InspectorState {
             let Some(raw) = descriptor.var.ty.decode(&bits.to_le_bytes()) else {
                 continue;
             };
-            if let Some(slot) = self.values.get_mut(index) {
-                // Compare bits: a steady NaN must not flash on every poll.
-                if slot.is_some_and(|old| old.to_bits() != raw.to_bits()) {
-                    self.value_flashes.insert(index, now);
+            for (view, vars) in &mut self.views {
+                let targeted = match target {
+                    ReadTarget::AllViews => true,
+                    ReadTarget::Views(views) => views.contains(view),
+                };
+                if targeted && let Some(shown) = vars.get_mut(&index) {
+                    // Compare bits: a steady NaN must not flash on every poll.
+                    if shown
+                        .value
+                        .is_some_and(|old| old.to_bits() != raw.to_bits())
+                    {
+                        shown.flashed_at = Some(now);
+                    }
+                    shown.value = Some(raw);
                 }
+            }
+            if let Some(slot) = self.values.get_mut(index) {
                 *slot = Some(raw);
             }
         }
@@ -713,7 +794,6 @@ mod tests {
     fn set_descriptors_keeps_missing_controller_rows_as_dangling() {
         let mut state = InspectorState::default();
         state.set_descriptors(vec![descriptor("a"), descriptor("b")]);
-        state.pinned = vec![0, 1];
         state.watch_vars.push(WatchEntry {
             var_name: "b".to_owned(),
             descriptor_index: Some(1),
@@ -723,7 +803,6 @@ mod tests {
         });
         state.active_write_popup = Some(4);
         state.set_descriptors(vec![descriptor("a")]);
-        assert_eq!(state.pinned, vec![0]);
         assert_eq!(state.watch_vars[0].descriptor_index, None);
         assert_eq!(state.watch_vars[0].row, 4);
         assert_eq!(state.watch_vars[0].write_history, ["2"]);

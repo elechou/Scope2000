@@ -46,7 +46,6 @@ impl ScopeApp {
             .map(|&id| egui_tiles::TileId::from_u64(id))
             .collect();
 
-        self.ui.varmap_continuous_refresh = workspace.layout.varmap_continuous_refresh;
         self.ui.show_wave_panel = workspace.layout.show_wave_panel;
         self.ui.show_console_panel = workspace.layout.show_console_panel;
         self.ui.show_selection_panel = workspace.layout.show_selection_panel;
@@ -67,6 +66,7 @@ impl ScopeApp {
         self.ui.pending_clear_dataframe = None;
         self.reset_text_import();
         self.migrate_pinned_variables();
+        self.migrate_refresh_switch();
     }
 
     /// Workspaces saved before the Dataframe table kept a separate list of
@@ -79,6 +79,19 @@ impl ScopeApp {
         self.add_dataframe_with(&names);
     }
 
+    /// Workspaces saved before each Dataframe had its own auto-refresh switch
+    /// stored a single one for all of them.
+    fn migrate_refresh_switch(&mut self) {
+        if self.workspace.layout.varmap_continuous_refresh.take() != Some(false) {
+            return;
+        }
+        for (_, tile) in self.viewport.tree.tiles.iter_mut() {
+            if let egui_tiles::Tile::Pane(pane) = tile {
+                pane.properties.dataframe.auto_refresh = false;
+            }
+        }
+    }
+
     pub(in crate::app) fn restore_workspace_watch_once(&mut self) {
         if self.workspace_watch_restored
             || !self.descriptor_catalog_ready
@@ -88,7 +101,6 @@ impl ScopeApp {
         }
         self.workspace_watch_restored = true;
         self.inspector.restore_controller(&self.workspace);
-        self.sync_dataframe_pins();
         self.refresh_unresolved_refs();
     }
 
@@ -342,7 +354,6 @@ impl ScopeApp {
             .iter()
             .map(|id| id.0)
             .collect();
-        workspace.layout.varmap_continuous_refresh = self.ui.varmap_continuous_refresh;
         workspace.layout.show_wave_panel = self.ui.show_wave_panel;
         workspace.layout.show_console_panel = self.ui.show_console_panel;
         workspace.layout.show_selection_panel = self.ui.show_selection_panel;

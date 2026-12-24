@@ -1,5 +1,5 @@
 use std::cell::Cell;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use eframe::egui;
 use egui_extras::{Column, TableBuilder};
@@ -8,7 +8,7 @@ use crate::theme;
 use crate::wave::dnd::{self, DragSource, DragSurface, DropAction, VarDragPayload};
 
 use super::history::{parse_finite_f64, record_write_history};
-use super::{DescriptorEntry, InspectorState, WatchEntry};
+use super::{DescriptorEntry, InspectorState, InspectorView, VALUE_FLASH_DURATION, WatchEntry};
 
 mod state_popup;
 
@@ -16,7 +16,6 @@ mod state_popup;
 const ICON_CHECK: &str = "\u{f00c}";
 const ICON_TRASH: &str = "\u{f1f8}";
 const HISTORY_BOOK_LABEL: &str = "\u{f1da} History Book";
-const VALUE_FLASH_DURATION: Duration = Duration::from_millis(800);
 const VARMAP_TRASH_HEIGHT: f32 = 34.0;
 const VARMAP_TRASH_MARGIN: f32 = 6.0;
 const VARMAP_TRASH_RADIUS: u8 = 6;
@@ -415,6 +414,15 @@ fn missing_value_cell(ui: &mut egui::Ui, height: f32, row_alpha: f32) -> egui::R
     response
 }
 
+/// Highlight behind a value that just changed, fading out with its age.
+pub(crate) fn paint_value_flash(ui: &egui::Ui, rect: egui::Rect, age: Duration, row_alpha: f32) {
+    let remaining = 1.0 - age.as_secs_f32() / VALUE_FLASH_DURATION.as_secs_f32();
+    let alpha = (80.0 * remaining * remaining * row_alpha).round() as u8;
+    ui.painter()
+        .rect_filled(rect, 0.0, egui::Color32::from_white_alpha(alpha));
+    ui.ctx().request_repaint();
+}
+
 /// Controller Value cell. Parameters open the write popup on click; every other
 /// variable is observable only, so its cell stays inert.
 fn value_cell_button(
@@ -443,11 +451,7 @@ fn value_cell_button(
             ui.painter().rect_filled(rect, 0.0, fill);
         }
         if let Some(age) = flash_age {
-            let remaining = 1.0 - age.as_secs_f32() / VALUE_FLASH_DURATION.as_secs_f32();
-            let alpha = (80.0 * remaining * remaining * row_alpha).round() as u8;
-            ui.painter()
-                .rect_filled(rect, 0.0, egui::Color32::from_white_alpha(alpha));
-            ui.ctx().request_repaint();
+            paint_value_flash(ui, rect, age, row_alpha);
         }
 
         let text_color =
@@ -1853,10 +1857,6 @@ pub fn show_variables(
         .column(Column::exact(name_w).resizable(false)) // Name
         .column(Column::exact(value_w).resizable(false)); // Value
 
-    let now = Instant::now();
-    inspector
-        .value_flashes
-        .retain(|_, start| now.duration_since(*start) < VALUE_FLASH_DURATION);
     let mut visible_rows = Vec::new();
     let table_output = table
         .header(header_h, |mut header| {
@@ -1919,8 +1919,9 @@ pub fn show_variables(
                         .col(|ui| {
                             value_btn_resp =
                                 Some(if let Some(descriptor_index) = w.descriptor_index {
+                                    let view = InspectorView::Controller;
                                     let text = inspector
-                                        .measured(descriptor_index)
+                                        .shown(view, descriptor_index)
                                         .map_or_else(|| "—".to_owned(), format_short_value);
                                     value_cell_button(
                                         ui,
@@ -1929,10 +1930,7 @@ pub fn show_variables(
                                         is_popup_open,
                                         is_writable,
                                         row_alpha,
-                                        inspector
-                                            .value_flashes
-                                            .get(&descriptor_index)
-                                            .map(|&t| now - t),
+                                        inspector.flash_age(view, descriptor_index),
                                     )
                                 } else {
                                     missing_value_cell(ui, row_h, row_alpha)
@@ -2290,9 +2288,8 @@ pub fn show_variables(
     }
     // Both popup submissions and book Apply should flash, even for same-value writes.
     if !to_write.is_empty() {
-        let start = Instant::now();
         for &(index, _) in &to_write {
-            inspector.value_flashes.insert(index, start);
+            inspector.flash(InspectorView::Controller, index);
         }
         ui.ctx().request_repaint();
     }
@@ -2308,7 +2305,8 @@ pub fn show_variables(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::source::{VarDescriptor, VarType};
+    use crate::source::{ReadTarget, VarDescriptor, VarType};
+    use crate::variable::ViewSchedule;
     use crate::variable::test_support::{param, param_of, read_only, system};
 
     #[test]
@@ -2429,16 +2427,27 @@ mod tests {
         let defs = ["a", "b"].map(param);
         state.set_descriptors(defs.to_vec());
         insert_watch_names_at_row(&mut state, 0, &["a".into(), "b".into()]);
+        let view = InspectorView::Controller;
+        state.set_views(&[ViewSchedule {
+            view,
+            interval_ms: None,
+            vars: vec![0, 1],
+        }]);
+        let flashed_at = |state: &InspectorState| state.views[&view][&1].flashed_at;
         let initial = vec![1f32.to_bits(), 2f32.to_bits()];
-        state.update_values(&[0, 1], initial.clone());
-        state.update_values(&[0, 1], initial);
-        assert!(state.value_flashes.is_empty());
+        state.update_values(&[0, 1], initial.clone(), &ReadTarget::AllViews);
+        state.update_values(&[0, 1], initial, &ReadTarget::AllViews);
+        assert_eq!(flashed_at(&state), None);
         run(vec![], &mut state);
 
-        state.update_values(&[1], vec![3f32.to_bits()]);
-        let start = state.value_flashes[&1];
-        state.update_values(&[1], vec![3f32.to_bits()]);
-        assert_eq!(state.value_flashes[&1], start);
+        state.update_values(&[1], vec![3f32.to_bits()], &ReadTarget::AllViews);
+        let start = flashed_at(&state).unwrap();
+        state.update_values(&[1], vec![3f32.to_bits()], &ReadTarget::AllViews);
+        assert_eq!(flashed_at(&state), Some(start));
+        let set_flash = |state: &mut InspectorState, at| {
+            let vars = state.views.get_mut(&view).unwrap();
+            vars.get_mut(&1).unwrap().flashed_at = Some(at);
+        };
         let white_alpha = |out: &egui::FullOutput, text| {
             let pos = find_text_center(out, text).unwrap();
             out.shapes.iter().find_map(|s| match &s.shape {
@@ -2456,15 +2465,12 @@ mod tests {
         let bright = white_alpha(&out, "3").unwrap();
         assert_eq!(white_alpha(&out, "1"), None);
         assert_eq!(white_alpha(&out, "b"), None);
-        state
-            .value_flashes
-            .insert(1, start - VALUE_FLASH_DURATION / 2);
+        set_flash(&mut state, start - VALUE_FLASH_DURATION / 2);
         let (out, _) = run(vec![], &mut state);
         assert!(white_alpha(&out, "3").unwrap() < bright);
-        state.value_flashes.insert(1, start - VALUE_FLASH_DURATION);
+        set_flash(&mut state, start - VALUE_FLASH_DURATION);
         let (out, _) = run(vec![], &mut state);
         assert_eq!(white_alpha(&out, "3"), None);
-        assert!(state.value_flashes.is_empty());
     }
 
     #[test]
@@ -2690,8 +2696,10 @@ mod tests {
             run(click_events(apply), &mut state).1.to_write,
             vec![(0, 123.)]
         );
-        assert!(state.value_flashes.contains_key(&0));
-        assert!(!state.value_flashes.contains_key(&1));
+        let flashing =
+            |state: &InspectorState, i| state.flash_age(InspectorView::Controller, i).is_some();
+        assert!(flashing(&state, 0));
+        assert!(!flashing(&state, 1));
         assert!(state.state_history.column(1).is_none());
         assert_eq!(state.state_history.column(0).unwrap()["b"], "456");
 
@@ -2759,7 +2767,7 @@ mod tests {
         let ctx = egui::Context::default();
         let mut inspector = InspectorState::default();
         inspector.set_descriptors(vec![param("ctrlModeCmd")]);
-        inspector.update_values(&[0], vec![3f32.to_bits()]);
+        inspector.update_values(&[0], vec![3f32.to_bits()], &ReadTarget::AllViews);
         inspector.watch_vars.push(WatchEntry {
             var_name: "ctrlModeCmd".into(),
             descriptor_index: Some(0),
@@ -2797,7 +2805,8 @@ mod tests {
         // Click history button "6" -> immediately sends write 6.0
         let (_, panel_out) = run_frame(click_events(hist_pos), &mut inspector);
         assert_eq!(panel_out.to_write, vec![(0, 6.0)]);
-        assert!(inspector.value_flashes.remove(&0).is_some());
+        assert!(inspector.flash_age(InspectorView::Controller, 0).is_some());
+        inspector.views.clear();
 
         // Type new input and click checkmark button -> immediately sends write and records history
         inspector.watch_vars[0].write_buf = "12.5".into();
@@ -2805,7 +2814,7 @@ mod tests {
         let check_pos = find_text_center(&full, ICON_CHECK).expect("check button should appear");
         let (_, panel_out) = run_frame(click_events(check_pos), &mut inspector);
         assert_eq!(panel_out.to_write, vec![(0, 12.5)]);
-        assert!(inspector.value_flashes.contains_key(&0));
+        assert!(inspector.flash_age(InspectorView::Controller, 0).is_some());
         assert_eq!(
             inspector.state_history.column(0).unwrap()["ctrlModeCmd"],
             "12.5"
@@ -3214,7 +3223,7 @@ mod tests {
         let mut inspector = InspectorState::default();
         let vars = vec![param("live.var")];
         inspector.set_descriptors(vars);
-        inspector.update_values(&[0], vec![7.5f32.to_bits()]);
+        inspector.update_values(&[0], vec![7.5f32.to_bits()], &ReadTarget::AllViews);
         inspector.watch_vars.push(WatchEntry {
             var_name: "live.var".into(),
             descriptor_index: Some(0),
@@ -3277,7 +3286,8 @@ mod tests {
             0,
             &["gain".into(), "speed".into(), "sys_state".into()]
         ));
-        state.update_values(&[0, 1, 2], [1f32, 2f32, 3f32].map(f32::to_bits).to_vec());
+        let values = [1f32, 2f32, 3f32].map(f32::to_bits).to_vec();
+        state.update_values(&[0, 1, 2], values, &ReadTarget::AllViews);
 
         run(vec![], &mut state);
         let (out, _) = run(vec![], &mut state);
@@ -3326,7 +3336,7 @@ mod tests {
         let mut state = InspectorState::default();
         state.set_descriptors(vec![param("gain")]);
         assert!(insert_watch_names_at_row(&mut state, 0, &["gain".into()]));
-        state.update_values(&[0], vec![1f32.to_bits()]);
+        state.update_values(&[0], vec![1f32.to_bits()], &ReadTarget::AllViews);
         state.watch_vars[0].write_history = vec!["6".into()];
 
         run(vec![], &mut state);
@@ -3356,7 +3366,7 @@ mod tests {
 
         assert_eq!(state.watch_vars[0].write_history, ["6"]);
         assert!(state.state_history.column(1).is_none());
-        assert!(state.value_flashes.is_empty());
+        assert_eq!(state.flash_age(InspectorView::Controller, 0), None);
     }
 
     #[test]

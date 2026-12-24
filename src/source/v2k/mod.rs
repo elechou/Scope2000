@@ -540,7 +540,7 @@ impl Session {
                 let ack = require_ack(&response, codec::message::CAL_COMMIT)?;
                 send_event(events, SourceEvent::ParamsCommitted { sequence: ack.data });
             }
-            CatalogCommand::ReadValues(reads) => {
+            CatalogCommand::ReadValues { reads, target } => {
                 let vars: Vec<_> = reads.iter().map(|read| read.var).collect();
                 let response = self.request(
                     codec::message::CAL_READ,
@@ -571,6 +571,7 @@ impl Session {
                         read_sequence,
                         indexes: reads.iter().map(|read| read.descriptor_index).collect(),
                         values,
+                        target,
                     },
                 );
             }
@@ -1059,7 +1060,7 @@ fn send_event(events: &mpsc::Sender<SourceEvent>, event: SourceEvent) {
 mod tests {
     use super::*;
     use crate::source::{
-        CalibrationCommand, DataSource, SystemCommand, ValueRead, VarRef, VarType,
+        CalibrationCommand, DataSource, ReadTarget, SystemCommand, ValueRead, VarRef, VarType,
     };
 
     struct ScriptedTransport {
@@ -1578,13 +1579,16 @@ mod tests {
         let mut session = session(vec![response], device_info(0, 1, CAP_ENUM));
         let command = SourceCommand::Catalog {
             build_hash: 0,
-            command: CatalogCommand::ReadValues(vec![ValueRead {
-                descriptor_index: 0,
-                var: VarRef {
-                    addr: 0xB000,
-                    ty: VarType::F32,
-                },
-            }]),
+            command: CatalogCommand::ReadValues {
+                reads: vec![ValueRead {
+                    descriptor_index: 0,
+                    var: VarRef {
+                        addr: 0xB000,
+                        ty: VarType::F32,
+                    },
+                }],
+                target: ReadTarget::NO_VIEW,
+            },
         };
 
         let error = session
@@ -1791,13 +1795,16 @@ mod tests {
         let mut session = session(Vec::new(), device_info(current_hash, 1, CAP_ENUM));
         let command = SourceCommand::Catalog {
             build_hash: 0x1111_1111,
-            command: CatalogCommand::ReadValues(vec![ValueRead {
-                descriptor_index: 0,
-                var: VarRef {
-                    addr: 0xB000,
-                    ty: VarType::F32,
-                },
-            }]),
+            command: CatalogCommand::ReadValues {
+                reads: vec![ValueRead {
+                    descriptor_index: 0,
+                    var: VarRef {
+                        addr: 0xB000,
+                        ty: VarType::F32,
+                    },
+                }],
+                target: ReadTarget::NO_VIEW,
+            },
         };
 
         assert!(

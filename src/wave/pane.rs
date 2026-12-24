@@ -159,6 +159,9 @@ pub struct DataframeProperties {
     pub column_weights: Vec<f32>,
     /// Draft Variable:Value width ratio in Selection, applied on demand.
     pub width_ratio: [f32; 2],
+    /// Read this table's variables every `refresh_interval_secs`. When off,
+    /// its values only change on an explicit refresh or a write.
+    pub auto_refresh: bool,
     /// Auto-refresh polling interval in seconds.
     pub refresh_interval_secs: f32,
     /// Fixed decimal places for floating-point values (`None` = natural digits).
@@ -179,6 +182,7 @@ impl Default for DataframeProperties {
             column_count: 1,
             column_weights: DATAFRAME_DEFAULT_WIDTH_RATIO.to_vec(),
             width_ratio: DATAFRAME_DEFAULT_WIDTH_RATIO,
+            auto_refresh: true,
             refresh_interval_secs: DATAFRAME_DEFAULT_REFRESH_INTERVAL_SECS,
             float_decimals: None,
             float_scientific: false,

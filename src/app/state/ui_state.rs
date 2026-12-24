@@ -28,8 +28,6 @@ pub(crate) struct UiState {
     /// One-shot: force `script_window_rect` onto the window on its next show
     /// (set when a project's workspace is restored).
     pub apply_script_window_rect: bool,
-    /// Keep refreshing Dataframe rows at their configured intervals.
-    pub varmap_continuous_refresh: bool,
     /// When Some, the "Clear Dataframe" confirmation modal is open for this pane.
     pub pending_clear_dataframe: Option<egui_tiles::TileId>,
     /// Set by a Dataframe's "Add Variables from Text" button; opens the window
@@ -95,7 +93,6 @@ impl Default for UiState {
             show_script_window: false,
             script_window_rect: None,
             apply_script_window_rect: false,
-            varmap_continuous_refresh: true,
             pending_clear_dataframe: None,
             text_import_request: None,
             text_import: Default::default(),

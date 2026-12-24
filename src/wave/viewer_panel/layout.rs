@@ -301,6 +301,11 @@ fn show_pane_selection(
                 .num_columns(2)
                 .spacing([8.0, 2.0])
                 .show(ui, |ui| {
+                    prop_label(ui, "Auto");
+                    ui.checkbox(&mut props.dataframe.auto_refresh, "")
+                        .on_hover_text("Keep refreshing this Dataframe at the interval below");
+                    ui.end_row();
+
                     prop_label(ui, "Interval");
                     ui.add(
                         egui::DragValue::new(&mut props.dataframe.refresh_interval_secs)
@@ -437,6 +442,7 @@ fn show_pane_selection(
 
         // Write Dataframe properties back
         if let Some(egui_tiles::Tile::Pane(p)) = vp.tree.tiles.get_mut(tile_id) {
+            p.properties.dataframe.auto_refresh = props.dataframe.auto_refresh;
             p.properties.dataframe.refresh_interval_secs = props.dataframe.refresh_interval_secs;
             p.properties.dataframe.float_decimals = props.dataframe.float_decimals;
             p.properties.dataframe.float_scientific = props.dataframe.float_scientific;

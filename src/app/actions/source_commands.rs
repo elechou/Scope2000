@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 use crate::app::ScopeApp;
@@ -11,9 +11,10 @@ use crate::console::LogLevel;
 use crate::source::{
     CAL_READ_MAX, CAL_WRITE_MAX, CAP_CAL, CAP_CAPTURE_FORCE, CAP_CT_ZERO_CAL, CAP_NATIVE_BLOCK,
     CAP_PRE_TRIGGER, CAP_SCOPE_CAPTURE, CAP_SCOPE_STREAM, CAP_SYSTEM_CMD, CalibrationCommand,
-    CatalogCommand, DAQ_FLAG_TRIGGER_DISABLED, NO_CAPTURE_ACK, ParamWrite, ScopeConfig, ScopeMode,
-    SourceCommand, SystemCommand, TriggerEdge, ValueRead, VarDescriptor,
+    CatalogCommand, DAQ_FLAG_TRIGGER_DISABLED, NO_CAPTURE_ACK, ParamWrite, ReadTarget, ScopeConfig,
+    ScopeMode, SourceCommand, SystemCommand, TriggerEdge, ValueRead, VarDescriptor,
 };
+use crate::variable::{InspectorView, ViewSchedule};
 use crate::wave::pane::PaneKind;
 use crate::wave::{max_record_points_for_binding, scope_channel_limit};
 
@@ -22,48 +23,64 @@ const DEFAULT_READ_INTERVAL_MS: u64 = 1000;
 /// A periodic read unanswered for this long no longer holds back the next one.
 const WATCH_READ_TIMEOUT: Duration = Duration::from_secs(2);
 
-/// Group the periodically refreshed variables by polling interval, each only
-/// in the fastest group that needs it. Dataframe rows follow their pane's
-/// interval while `continuous` is on; `always` (Variable Controller rows and
-/// CSV filename variables) refresh every second regardless.
-fn periodic_read_groups(
-    dataframes: &[(u64, Vec<usize>)],
-    always: &[usize],
-    continuous: bool,
-) -> BTreeMap<u64, Vec<usize>> {
-    let mut fastest: HashMap<usize, u64> = HashMap::new();
-    let mut need = |index: usize, interval_ms: u64| {
-        fastest
-            .entry(index)
-            .and_modify(|current| *current = (*current).min(interval_ms))
-            .or_insert(interval_ms);
-    };
-    if continuous {
-        for (interval_ms, indexes) in dataframes {
-            for &index in indexes {
-                need(index, *interval_ms);
-            }
+/// One periodic read: the variables of every view that shares an interval.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct PeriodicRead {
+    vars: BTreeSet<usize>,
+    views: Vec<InspectorView>,
+}
+
+/// Group the schedules into one periodic read per interval.
+///
+/// A variable shown by views with different intervals is part of each of their
+/// reads. Reading it only at the fastest one would make the slower views
+/// follow that pace as well.
+fn periodic_reads(
+    schedules: &[ViewSchedule],
+    template_vars: &[usize],
+) -> BTreeMap<u64, PeriodicRead> {
+    let mut reads: BTreeMap<u64, PeriodicRead> = BTreeMap::new();
+    for schedule in schedules {
+        if let Some(interval_ms) = schedule.interval_ms
+            && !schedule.vars.is_empty()
+        {
+            let read = reads.entry(interval_ms).or_default();
+            read.views.push(schedule.view);
+            read.vars.extend(&schedule.vars);
         }
     }
-    for &index in always {
-        need(index, DEFAULT_READ_INTERVAL_MS);
+    // Filename variables have no view. They only need a value that is at most
+    // a second old, so any read that is fast enough covers them.
+    for &index in template_vars {
+        let covered = reads
+            .range(..=DEFAULT_READ_INTERVAL_MS)
+            .any(|(_, read)| read.vars.contains(&index));
+        if !covered {
+            let read = reads.entry(DEFAULT_READ_INTERVAL_MS).or_default();
+            read.vars.insert(index);
+        }
     }
+    reads
+}
 
-    let mut groups: BTreeMap<u64, Vec<usize>> = BTreeMap::new();
-    for (index, interval_ms) in fastest {
-        groups.entry(interval_ms).or_default().push(index);
-    }
-    for indexes in groups.values_mut() {
-        indexes.sort_unstable();
-    }
-    groups
+/// Whether a table has to be read without waiting for its interval: it is new,
+/// gained variables or was just switched to auto-refresh.
+fn needs_read_now(old: Option<&ViewSchedule>, new: &ViewSchedule) -> bool {
+    old.is_none_or(|old| {
+        new.vars.iter().any(|index| !old.vars.contains(index))
+            || (old.interval_ms.is_none() && new.interval_ms.is_some())
+    })
 }
 
 /// When the watched values are read next.
 #[derive(Default)]
 pub(in crate::app) struct WatchReads {
     /// An explicit refresh of everything watched is wanted.
-    requested: bool,
+    all_requested: bool,
+    /// The Dataframes whose refresh button was clicked.
+    requested: Vec<InspectorView>,
+    /// The tables as of the last poll, to notice edits to them.
+    schedules: Vec<ViewSchedule>,
     /// Next read per polling interval.
     due: BTreeMap<u64, Instant>,
     /// Requests the device has not answered yet. The transport serves one
@@ -177,40 +194,68 @@ impl ScopeApp {
 
     /// Refresh everything watched on the next poll.
     pub(in crate::app) fn request_watch_read(&mut self) {
-        self.watch_reads.requested = true;
+        self.watch_reads.all_requested = true;
     }
 
-    /// Every variable shown outside a Dataframe: Variable Controller rows and
-    /// the ones the CSV filename template names.
-    fn always_watched_indexes(&self) -> Vec<usize> {
-        self.inspector
-            .watch_vars
-            .iter()
-            .filter_map(|watch| watch.descriptor_index)
-            .chain(self.csv_template_var_indexes())
-            .collect()
+    /// Refresh one Dataframe on the next poll.
+    pub(in crate::app) fn request_dataframe_read(&mut self, tile_id: egui_tiles::TileId) {
+        self.watch_reads
+            .requested
+            .push(InspectorView::Dataframe(tile_id));
     }
 
-    fn dataframe_read_groups(&self) -> Vec<(u64, Vec<usize>)> {
-        self.viewport
+    /// What every table shows and how often it refreshes.
+    fn view_schedules(&self) -> Vec<ViewSchedule> {
+        let mut schedules: Vec<ViewSchedule> = self
+            .viewport
             .tree
             .tiles
             .iter()
-            .filter_map(|(_, tile)| match tile {
-                egui_tiles::Tile::Pane(pane) if pane.kind == PaneKind::Dataframe => Some((
-                    pane.properties.dataframe.refresh_interval_ms(),
-                    pane.series
-                        .iter()
-                        .filter_map(|series| self.inspector.index_by_name(&series.var_name))
-                        .collect(),
-                )),
+            .filter_map(|(&tile_id, tile)| match tile {
+                egui_tiles::Tile::Pane(pane) if pane.kind == PaneKind::Dataframe => {
+                    let props = &pane.properties.dataframe;
+                    Some(ViewSchedule {
+                        view: InspectorView::Dataframe(tile_id),
+                        interval_ms: props.auto_refresh.then(|| props.refresh_interval_ms()),
+                        vars: pane
+                            .series
+                            .iter()
+                            .filter_map(|series| self.inspector.index_by_name(&series.var_name))
+                            .collect(),
+                    })
+                }
                 _ => None,
             })
-            .collect()
+            .collect();
+        // The tile map has no stable order.
+        schedules.sort_by_key(|schedule| match schedule.view {
+            InspectorView::Controller => 0,
+            InspectorView::Dataframe(tile_id) => tile_id.0,
+        });
+        schedules.push(ViewSchedule {
+            view: InspectorView::Controller,
+            interval_ms: Some(DEFAULT_READ_INTERVAL_MS),
+            vars: self
+                .inspector
+                .watch_vars
+                .iter()
+                .filter_map(|watch| watch.descriptor_index)
+                .collect(),
+        });
+        for schedule in &mut schedules {
+            schedule.vars.sort_unstable();
+            schedule.vars.dedup();
+        }
+        schedules
     }
 
     /// Send the value reads that are due. Returns how long until the next
     /// periodic one, so an idle UI wakes up for it.
+    ///
+    /// The Variable Controller and the filename variables refresh every second,
+    /// each Dataframe at its own interval while its auto-refresh is on. Reads
+    /// due at the same time go out together; a variable then still only
+    /// changes in the tables that were due.
     pub(in crate::app) fn poll_watch_reads(&mut self) -> Option<Duration> {
         if !self.hardware.connected || !self.has_capability(CAP_CAL) {
             self.watch_reads.in_flight.clear();
@@ -221,37 +266,55 @@ impl ScopeApp {
             .in_flight
             .retain(|(_, sent)| now.duration_since(*sent) < WATCH_READ_TIMEOUT);
 
-        let always = self.always_watched_indexes();
-        let groups = periodic_read_groups(
-            &self.dataframe_read_groups(),
-            &always,
-            self.ui.varmap_continuous_refresh,
-        );
-        let requested = std::mem::take(&mut self.watch_reads.requested);
-        let can_poll = requested || self.watch_reads.in_flight.is_empty();
+        let schedules = self.view_schedules();
+        self.inspector.set_views(&schedules);
+        let template_vars = self.csv_template_var_indexes();
+        let periodic = periodic_reads(&schedules, &template_vars);
 
+        let all = std::mem::take(&mut self.watch_reads.all_requested);
+        let requested = std::mem::take(&mut self.watch_reads.requested);
+        let previous = &self.watch_reads.schedules;
         let mut indexes: BTreeSet<usize> = BTreeSet::new();
-        if requested {
-            indexes.extend(always);
-            indexes.extend(&self.inspector.pinned);
+        let mut views = Vec::new();
+        for schedule in &schedules {
+            let old = previous.iter().find(|old| old.view == schedule.view);
+            if all || requested.contains(&schedule.view) || needs_read_now(old, schedule) {
+                indexes.extend(&schedule.vars);
+                views.push(schedule.view);
+            }
         }
+        if all {
+            indexes.extend(&template_vars);
+        }
+        self.watch_reads.schedules = schedules;
+
+        let can_poll = self.watch_reads.in_flight.is_empty();
         let due = &mut self.watch_reads.due;
-        due.retain(|interval_ms, _| groups.contains_key(interval_ms));
-        for (&interval_ms, group) in &groups {
+        due.retain(|interval_ms, _| periodic.contains_key(interval_ms));
+        for (&interval_ms, read) in &periodic {
             let interval = Duration::from_millis(interval_ms);
             let next = due.entry(interval_ms).or_insert(now + interval);
-            if requested || can_poll && now >= *next {
-                indexes.extend(group);
+            if all || can_poll && now >= *next {
+                indexes.extend(&read.vars);
+                views.extend(&read.views);
                 *next = now + interval;
             }
         }
         let next_due = due.values().min().copied();
 
+        let target = if all {
+            ReadTarget::AllViews
+        } else {
+            ReadTarget::Views(views)
+        };
         let indexes: Vec<usize> = indexes.into_iter().collect();
         for reads in self.inspector.read_batches(&indexes) {
             let batch = reads.iter().map(|read| read.descriptor_index).collect();
             self.watch_reads.in_flight.push((batch, now));
-            self.send_catalog(CatalogCommand::ReadValues(reads));
+            self.send_catalog(CatalogCommand::ReadValues {
+                reads,
+                target: target.clone(),
+            });
         }
         next_due.map(|due| due.saturating_duration_since(now))
     }
@@ -297,7 +360,10 @@ impl ScopeApp {
 
         let reads = self.dc_voltage_reads();
         if !reads.is_empty() {
-            self.send_catalog(CatalogCommand::ReadValues(reads));
+            self.send_catalog(CatalogCommand::ReadValues {
+                reads,
+                target: ReadTarget::NO_VIEW,
+            });
         }
         self.next_dc_voltage_read = now + super::super::DC_VOLTAGE_READ_PERIOD;
     }
@@ -332,7 +398,10 @@ impl ScopeApp {
             })
             .collect();
         if !reads.is_empty() {
-            self.send_catalog(CatalogCommand::ReadValues(reads));
+            self.send_catalog(CatalogCommand::ReadValues {
+                reads,
+                target: ReadTarget::NO_VIEW,
+            });
         }
         let period = if self.ui.show_current_sensor_calibration {
             CALIBRATION_READ_PERIOD
@@ -445,7 +514,10 @@ impl ScopeApp {
         self.send_catalog(CatalogCommand::WriteParams(param_writes));
         self.send_catalog(CatalogCommand::CommitParams);
         for reads in read_values.chunks(CAL_READ_MAX) {
-            self.send_catalog(CatalogCommand::ReadValues(reads.to_vec()));
+            self.send_catalog(CatalogCommand::ReadValues {
+                reads: reads.to_vec(),
+                target: ReadTarget::AllViews,
+            });
         }
     }
 
@@ -802,7 +874,7 @@ mod tests {
     use eframe::egui;
 
     use super::*;
-    use crate::app::test_support::{descriptor, test_harness};
+    use crate::app::test_support::{TestHarness, descriptor, test_harness};
     use crate::source::{SourceCommand, SourceEvent};
 
     fn drain_catalog_commands(commands: &mpsc::Receiver<SourceCommand>) -> Vec<CatalogCommand> {
@@ -921,32 +993,72 @@ mod tests {
         assert_eq!(commands.len(), 1);
         assert!(matches!(
             &commands[0],
-            CatalogCommand::ReadValues(reads)
+            CatalogCommand::ReadValues { reads, target }
                 if reads.iter().map(|read| read.descriptor_index).collect::<Vec<_>>() == vec![1, 2]
+                    && *target == ReadTarget::NO_VIEW
         ));
 
         harness.app.poll_dc_voltage_reads();
         assert!(drain_catalog_commands(&harness.commands).is_empty());
     }
 
-    #[test]
-    fn controller_and_template_variables_refresh_with_dataframes_paused() {
-        let groups = periodic_read_groups(&[(500, vec![10, 11]), (2500, vec![20])], &[2], false);
-        assert_eq!(groups, BTreeMap::from([(1000, vec![2])]));
+    fn table(id: u64) -> InspectorView {
+        InspectorView::Dataframe(egui_tiles::TileId::from_u64(id))
+    }
+
+    fn schedule(view: InspectorView, interval_ms: Option<u64>, vars: &[usize]) -> ViewSchedule {
+        ViewSchedule {
+            view,
+            interval_ms,
+            vars: vars.to_vec(),
+        }
+    }
+
+    fn periodic(interval_ms: u64, vars: &[usize], views: &[InspectorView]) -> (u64, PeriodicRead) {
+        let read = PeriodicRead {
+            vars: vars.iter().copied().collect(),
+            views: views.to_vec(),
+        };
+        (interval_ms, read)
     }
 
     #[test]
-    fn each_variable_is_read_only_at_its_fastest_interval() {
-        // 10 stays with its 500 ms pane; 20 moves up from 2500 ms because the
-        // Variable Controller wants it every second.
-        let groups = periodic_read_groups(
-            &[(500, vec![10, 11]), (2500, vec![20, 30])],
-            &[2, 10, 20],
-            true,
+    fn views_are_polled_at_their_own_interval_even_when_they_share_variables() {
+        let controller = InspectorView::Controller;
+        let reads = periodic_reads(
+            &[
+                schedule(table(1), Some(500), &[10, 11]),
+                schedule(table(2), Some(2500), &[10, 20]),
+                schedule(table(3), None, &[10, 30]),
+                schedule(table(4), Some(1000), &[2, 40]),
+                schedule(controller, Some(1000), &[2, 10]),
+            ],
+            &[],
         );
         assert_eq!(
-            groups,
-            BTreeMap::from([(500, vec![10, 11]), (1000, vec![2, 20]), (2500, vec![30])])
+            reads,
+            BTreeMap::from([
+                periodic(500, &[10, 11], &[table(1)]),
+                periodic(1000, &[2, 10, 40], &[table(4), controller]),
+                periodic(2500, &[10, 20], &[table(2)]),
+            ])
+        );
+    }
+
+    #[test]
+    fn filename_variables_join_the_1s_read_unless_a_faster_one_has_them() {
+        let schedules = [
+            schedule(table(1), Some(500), &[10]),
+            schedule(table(2), Some(2500), &[20]),
+            schedule(table(3), None, &[30]),
+        ];
+        assert_eq!(
+            periodic_reads(&schedules, &[10, 20, 30]),
+            BTreeMap::from([
+                periodic(500, &[10], &[table(1)]),
+                periodic(1000, &[20, 30], &[]),
+                periodic(2500, &[20], &[table(2)]),
+            ])
         );
     }
 
@@ -954,7 +1066,7 @@ mod tests {
         commands
             .iter()
             .map(|command| match command {
-                CatalogCommand::ReadValues(reads) => {
+                CatalogCommand::ReadValues { reads, .. } => {
                     reads.iter().map(|read| read.descriptor_index).collect()
                 }
                 other => panic!("unexpected command: {other:?}"),
@@ -972,6 +1084,42 @@ mod tests {
         }
     }
 
+    /// Let every periodic read come due.
+    fn expire(app: &mut ScopeApp) {
+        for due in app.watch_reads.due.values_mut() {
+            *due = Instant::now() - Duration::from_millis(1);
+        }
+    }
+
+    /// Poll and return the reads sent, as `(descriptor indexes, target)`.
+    fn poll(harness: &mut TestHarness) -> Vec<(Vec<usize>, ReadTarget)> {
+        harness.app.poll_watch_reads();
+        drain_catalog_commands(&harness.commands)
+            .into_iter()
+            .map(|command| match command {
+                CatalogCommand::ReadValues { reads, target } => {
+                    let indexes = reads.iter().map(|read| read.descriptor_index).collect();
+                    (indexes, target)
+                }
+                other => panic!("unexpected command: {other:?}"),
+            })
+            .collect()
+    }
+
+    /// The device answers a read with `value` for every variable.
+    fn answer(harness: &mut TestHarness, (indexes, target): (Vec<usize>, ReadTarget), value: f32) {
+        harness
+            .events
+            .send(SourceEvent::Values {
+                read_sequence: 1,
+                values: vec![value.to_bits(); indexes.len()],
+                indexes,
+                target,
+            })
+            .unwrap();
+        harness.app.poll_events();
+    }
+
     #[test]
     fn requested_read_covers_everything_watched_once() {
         let mut harness = test_harness(None);
@@ -982,56 +1130,170 @@ mod tests {
             descriptor("c"),
             descriptor("d"),
         ]);
-        app.ui.varmap_continuous_refresh = false;
         app.inspector.watch_vars.push(watch("d", 0, 3));
         app.csv.filename_template = "run_${a:.1f}".to_owned();
         app.add_dataframe_with(&["b".to_owned(), "d".to_owned()]);
-        assert!(app.sync_dataframe_pins());
-        assert!(!app.sync_dataframe_pins());
 
         app.request_watch_read();
-        app.poll_watch_reads();
-        let commands = drain_catalog_commands(&harness.commands);
-        assert_eq!(read_indexes(&commands), vec![vec![0, 1, 3]]);
+        assert_eq!(
+            poll(&mut harness),
+            vec![(vec![0, 1, 3], ReadTarget::AllViews)]
+        );
 
         // Nothing is due again until an interval has passed.
-        harness.app.poll_watch_reads();
-        assert!(drain_catalog_commands(&harness.commands).is_empty());
+        assert!(poll(&mut harness).is_empty());
     }
 
     #[test]
     fn periodic_reads_wait_for_the_previous_answer() {
         let mut harness = test_harness(None);
         harness.app.inspector.watch_vars.push(watch("signal", 0, 0));
-        let expire = |app: &mut ScopeApp| {
-            for due in app.watch_reads.due.values_mut() {
-                *due = Instant::now() - Duration::from_millis(1);
-            }
-        };
 
-        harness.app.poll_watch_reads();
-        assert!(drain_catalog_commands(&harness.commands).is_empty());
+        // A new row is read at once.
+        let first = poll(&mut harness);
+        assert_eq!(first.len(), 1);
+
+        // Due, but the device has not answered: skip, do not queue.
         expire(&mut harness.app);
-        harness.app.poll_watch_reads();
-        assert_eq!(drain_catalog_commands(&harness.commands).len(), 1);
+        assert!(poll(&mut harness).is_empty());
 
-        // Due again, but the device has not answered: skip, do not queue.
-        expire(&mut harness.app);
-        harness.app.poll_watch_reads();
-        assert!(drain_catalog_commands(&harness.commands).is_empty());
-
-        harness
-            .events
-            .send(SourceEvent::Values {
-                read_sequence: 1,
-                indexes: vec![0],
-                values: vec![1.5_f32.to_bits()],
-            })
-            .unwrap();
-        harness.app.poll_events();
-        harness.app.poll_watch_reads();
-        assert_eq!(drain_catalog_commands(&harness.commands).len(), 1);
+        answer(&mut harness, first[0].clone(), 1.5);
+        assert_eq!(poll(&mut harness).len(), 1);
         assert_eq!(harness.app.inspector.measured(0), Some(1.5));
+    }
+
+    #[test]
+    fn each_dataframe_refreshes_on_its_own_settings() {
+        use crate::wave::pane::ViewPane;
+
+        fn pane(app: &mut ScopeApp, id: egui_tiles::TileId) -> &mut ViewPane {
+            match app.viewport.tree.tiles.get_mut(id) {
+                Some(egui_tiles::Tile::Pane(pane)) => pane,
+                _ => unreachable!(),
+            }
+        }
+
+        let mut harness = test_harness(None);
+        let app = &mut harness.app;
+        app.inspector
+            .set_descriptors(vec![descriptor("a"), descriptor("b")]);
+        app.viewport.tree = egui_tiles::Tree::empty(egui::Id::unique("refresh_test"));
+        let [fast, slow] = [&["a"][..], &["a", "b"]].map(|vars| {
+            let id = app.add_pane(PaneKind::Dataframe);
+            for var in vars {
+                pane(app, id).add_series((*var).into(), egui::Color32::WHITE);
+            }
+            id
+        });
+        pane(app, fast).properties.dataframe.refresh_interval_secs = 0.1;
+        let [fast_view, slow_view] = [fast, slow].map(InspectorView::Dataframe);
+        let targeted = |view| ReadTarget::Views(vec![view]);
+
+        // New tables are read once. Unchanged: nothing is sent.
+        let first = poll(&mut harness);
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].0, vec![0, 1]);
+        answer(&mut harness, first[0].clone(), 1.0);
+        assert!(poll(&mut harness).is_empty());
+
+        // A reading for one table leaves the other's copy of the variable alone.
+        let due = &mut harness.app.watch_reads.due;
+        *due.get_mut(&100).unwrap() = Instant::now() - Duration::from_millis(1);
+        let reads = poll(&mut harness);
+        assert_eq!(reads, vec![(vec![0], targeted(fast_view))]);
+        answer(&mut harness, reads[0].clone(), 2.0);
+        let inspector = &harness.app.inspector;
+        assert_eq!(inspector.shown(fast_view, 0), Some(2.0));
+        assert_eq!(inspector.shown(slow_view, 0), Some(1.0));
+        assert_eq!(inspector.measured(0), Some(2.0));
+
+        // The refresh button reads its own table only.
+        harness.app.request_dataframe_read(slow);
+        let reads = poll(&mut harness);
+        assert_eq!(reads, vec![(vec![0, 1], targeted(slow_view))]);
+        answer(&mut harness, reads[0].clone(), 3.0);
+        assert_eq!(harness.app.inspector.shown(fast_view, 0), Some(2.0));
+
+        // Pausing one table keeps the other polling.
+        pane(&mut harness.app, slow)
+            .properties
+            .dataframe
+            .auto_refresh = false;
+        assert!(poll(&mut harness).is_empty());
+        expire(&mut harness.app);
+        let reads = poll(&mut harness);
+        assert_eq!(reads, vec![(vec![0], targeted(fast_view))]);
+        answer(&mut harness, reads[0].clone(), 4.0);
+        assert_eq!(harness.app.inspector.shown(slow_view, 0), Some(3.0));
+
+        // Switching it back on, or adding a variable another table already
+        // has, reads that table right away.
+        pane(&mut harness.app, slow)
+            .properties
+            .dataframe
+            .auto_refresh = true;
+        let reads = poll(&mut harness);
+        assert_eq!(reads, vec![(vec![0, 1], targeted(slow_view))]);
+        answer(&mut harness, reads[0].clone(), 5.0);
+        pane(&mut harness.app, fast).add_series("b".into(), egui::Color32::WHITE);
+        let reads = poll(&mut harness);
+        assert_eq!(reads, vec![(vec![0, 1], targeted(fast_view))]);
+    }
+
+    #[test]
+    fn a_new_catalog_does_not_mix_up_what_the_tables_show() {
+        let mut harness = test_harness(None);
+        harness.app.inspector.watch_vars.push(watch("signal", 0, 0));
+        let read = poll(&mut harness).remove(0);
+        answer(&mut harness, read, 1.0);
+
+        // Same tables, same indexes, but every value has to be read again.
+        harness
+            .app
+            .inspector
+            .set_descriptors(vec![descriptor("signal")]);
+        let view = InspectorView::Controller;
+        assert_eq!(harness.app.inspector.shown(view, 0), None);
+        harness.app.request_watch_read();
+        let read = poll(&mut harness).remove(0);
+        answer(&mut harness, read, 2.0);
+        harness
+            .app
+            .inspector
+            .update_values(&[0], vec![9f32.to_bits()], &ReadTarget::NO_VIEW);
+        assert_eq!(harness.app.inspector.shown(view, 0), Some(2.0));
+    }
+
+    #[test]
+    fn shared_refresh_switch_of_old_workspaces_moves_into_each_dataframe() {
+        let mut harness = test_harness(None);
+        let app = &mut harness.app;
+        let paused = |app: &ScopeApp| -> Vec<bool> {
+            app.view_schedules()
+                .iter()
+                .filter(|schedule| schedule.view != InspectorView::Controller)
+                .map(|schedule| schedule.interval_ms.is_none())
+                .collect()
+        };
+        for (layout, expected) in [
+            ("[layout]", false),
+            ("[layout]\nvarmap_continuous_refresh = false", true),
+        ] {
+            app.viewport.tree = crate::wave::tiles::create_default_tree();
+            app.add_pane(PaneKind::Dataframe);
+            app.add_pane(PaneKind::Dataframe);
+            let tree = app.snapshot_workspace().layout.tree_json;
+            app.workspace = toml::from_str(layout).expect("old workspace");
+            app.workspace.layout.tree_json = tree;
+            app.restore_workspace_layout();
+            assert!(paused(app).len() >= 2);
+            assert!(paused(app).iter().all(|&paused| paused == expected));
+        }
+
+        // The switch is gone from what is saved next.
+        let saved = toml::to_string(&app.snapshot_workspace()).unwrap();
+        assert!(!saved.contains("varmap_continuous_refresh"));
+        assert!(paused(app).iter().all(|&paused| paused));
     }
 
     #[test]
@@ -1065,6 +1327,7 @@ mod tests {
                 .events
                 .send(SourceEvent::Values {
                     read_sequence: position as u32,
+                    target: ReadTarget::NO_VIEW,
                     values: indexes
                         .iter()
                         .map(|&index| (index as f32).to_bits())
@@ -1114,8 +1377,6 @@ mod tests {
         app.restore_workspace_layout();
         // A variable the catalog lacks is kept too: it shows as dangling.
         assert_eq!(dataframe_rows(app), vec![vec!["signal", "gone"]]);
-        app.sync_dataframe_pins();
-        assert_eq!(app.inspector.pinned, vec![0]);
 
         let saved = app.snapshot_workspace();
         assert!(saved.pinned.is_empty());
@@ -1177,7 +1438,7 @@ mod tests {
         assert!(
             commands
                 .iter()
-                .all(|command| { !matches!(command, CatalogCommand::ReadValues(_)) })
+                .all(|command| { !matches!(command, CatalogCommand::ReadValues { .. }) })
         );
         assert!(matches!(
             &commands[0],

@@ -229,9 +229,10 @@ impl ScopeApp {
                     read_sequence,
                     indexes,
                     values,
+                    target,
                 } => {
                     self.watch_read_answered(&indexes);
-                    self.inspector.update_values(&indexes, values);
+                    self.inspector.update_values(&indexes, values, &target);
                     self.seq_on_values(&indexes);
                     self.log.push(
                         LogLevel::Debug,
@@ -1030,7 +1031,6 @@ mod tests {
         plot_data.set_trigger_tick(10);
         let mut inspector = InspectorState::default();
         inspector.set_descriptors(vec![descriptor]);
-        inspector.pinned.push(0);
 
         clear_device_session_state(&mut wave, &mut plot_data, &mut inspector);
 
@@ -1041,6 +1041,5 @@ mod tests {
         assert!(plot_data.series.is_empty());
         assert_eq!(plot_data.trigger_time, None);
         assert!(inspector.descriptors.is_empty());
-        assert!(inspector.pinned.is_empty());
     }
 }

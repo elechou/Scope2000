@@ -283,6 +283,7 @@ impl InspectorState {
 mod tests {
     use super::*;
     use crate::app::state::WatchRef;
+    use crate::source::ReadTarget;
     use crate::variable::test_support::{param, read_only};
 
     fn defs() -> Vec<VarDescriptor> {
@@ -297,10 +298,10 @@ mod tests {
         let defs = defs();
         let mut state = InspectorState::default();
         state.set_descriptors(defs.to_vec());
-        state.update_values(&[0], vec![9f32.to_bits()]);
+        state.update_values(&[0], vec![9f32.to_bits()], &ReadTarget::AllViews);
         assert!(state.state_history.column(0).is_none());
         state.state_history.record(&defs, &[(1, 0.)]);
-        state.update_values(&[1], vec![42f32.to_bits()]);
+        state.update_values(&[1], vec![42f32.to_bits()], &ReadTarget::AllViews);
         let h = &mut state.state_history;
         assert!(!h.column(0).unwrap().contains_key("motor.a"));
         h.edit(0, "motor.b", "8".into());

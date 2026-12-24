@@ -26,11 +26,12 @@ fn is_pane_selected(selection: &Selection, tile_id: TileId) -> bool {
     }
 }
 
-/// All Dataframe panes share the existing inspector refresh controls.
+/// Connects the Dataframes' refresh buttons with the app.
 pub struct DataframeRefresh {
+    /// Whether there is a board to read from.
     pub enabled: bool,
-    pub continuous: bool,
-    pub requested: bool,
+    /// Output: the Dataframe whose refresh button was clicked.
+    pub requested: Option<TileId>,
 }
 
 /// The egui_tiles behavior delegate — renders each pane based on its kind.

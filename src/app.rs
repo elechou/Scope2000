@@ -354,8 +354,7 @@ impl ScopeApp {
             enabled: self.hardware.connected
                 && self.descriptor_catalog_ready
                 && self.has_capability(CAP_CAL),
-            continuous: self.ui.varmap_continuous_refresh,
-            requested: false,
+            requested: None,
         };
         let mut vp = ViewportPanelState {
             tree: &mut self.viewport.tree,
@@ -381,10 +380,8 @@ impl ScopeApp {
             self.log.push(LogLevel::Warn, feedback.message());
         }
 
-        let resumed = refresh.continuous && !self.ui.varmap_continuous_refresh;
-        self.ui.varmap_continuous_refresh = refresh.continuous;
-        if self.sync_dataframe_pins() || refresh.requested || resumed {
-            self.request_watch_read();
+        if let Some(tile_id) = refresh.requested {
+            self.request_dataframe_read(tile_id);
         }
     }
 

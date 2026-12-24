@@ -7,6 +7,8 @@ use std::thread;
 
 use serde::{Deserialize, Serialize};
 
+use crate::variable::InspectorView;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[repr(u16)]
 pub enum VarType {
@@ -486,12 +488,30 @@ pub struct ValueRead {
     pub var: VarRef,
 }
 
+/// Which tables show the result of a value read. The source only passes it on
+/// from the request to the response.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReadTarget {
+    AllViews,
+    Views(Vec<InspectorView>),
+}
+
+impl ReadTarget {
+    /// For a read no table asked for: the tables keep their own pace.
+    pub const NO_VIEW: Self = Self::Views(Vec::new());
+}
+
 #[derive(Debug)]
 pub enum CatalogCommand {
     WriteParams(Vec<ParamWrite>),
     CommitParams,
-    ReadValues(Vec<ValueRead>),
-    BindChannels { channels: Vec<VarRef> },
+    ReadValues {
+        reads: Vec<ValueRead>,
+        target: ReadTarget,
+    },
+    BindChannels {
+        channels: Vec<VarRef>,
+    },
     ConfigureScope(ScopeConfig),
     ForceCapture,
 }
@@ -524,6 +544,7 @@ pub enum SourceEvent {
         read_sequence: u32,
         indexes: Vec<usize>,
         values: Vec<u32>,
+        target: ReadTarget,
     },
     ChannelsBound {
         bind_sequence: u16,

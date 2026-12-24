@@ -25,7 +25,7 @@ use crate::app::state::{AppConfig, WorkspaceStore};
 use crate::console::LogLevel;
 use crate::sequencer::runner::{RunParams, spawn_worker};
 use crate::sequencer::{SeqRequest, SeqShared, SeqState, WaveConfigReply};
-use crate::source::{CAP_CAL, CatalogCommand, SystemState};
+use crate::source::{CAP_CAL, CatalogCommand, ReadTarget, SystemState};
 use crate::wave::csv::CsvSnapshot;
 
 /// A read the device has not answered within this time fails.
@@ -275,7 +275,10 @@ impl ScopeApp {
             indexes.push(index);
         }
         for reads in self.inspector.read_batches(&unique) {
-            self.send_catalog(CatalogCommand::ReadValues(reads));
+            self.send_catalog(CatalogCommand::ReadValues {
+                reads,
+                target: ReadTarget::NO_VIEW,
+            });
         }
         Ok(indexes)
     }
