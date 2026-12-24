@@ -140,6 +140,8 @@ impl SeriesConfig {
 
 /// Persisted configuration for a Dataframe pane.
 pub const DATAFRAME_MAX_COLUMNS: usize = 8;
+/// Column pairs of a newly created Dataframe.
+pub const DATAFRAME_NEW_COLUMNS: usize = 5;
 pub const DATAFRAME_MAX_FLOAT_DECIMALS: usize = 15;
 pub const DATAFRAME_DEFAULT_FIXED_DECIMALS: usize = 3;
 pub const DATAFRAME_DEFAULT_WIDTH_RATIO: [f32; 2] = [1.0, 0.5];
@@ -179,6 +181,9 @@ pub struct DataframeProperties {
 }
 
 impl Default for DataframeProperties {
+    /// Also stands in for settings missing from a saved file, so the column
+    /// count stays that of the old single-column tables. New ones start with
+    /// `DATAFRAME_NEW_COLUMNS`.
     fn default() -> Self {
         Self {
             column_count: 1,
@@ -341,12 +346,16 @@ pub struct ViewPane {
 
 impl ViewPane {
     pub fn new(name: impl Into<String>, kind: PaneKind) -> Self {
-        Self {
+        let mut pane = Self {
             name: name.into(),
             kind,
             series: Vec::new(),
             properties: ViewProperties::default(),
+        };
+        if kind == PaneKind::Dataframe {
+            pane.set_dataframe_column_count(DATAFRAME_NEW_COLUMNS);
         }
+        pane
     }
 
     pub fn add_series(&mut self, var_name: String, color: egui::Color32) {
@@ -618,6 +627,18 @@ mod tests {
         let pane = ViewPane::new("Time Series 1", PaneKind::TimeSeries);
 
         assert!(pane.properties.sync_time_axis);
+    }
+
+    #[test]
+    fn new_dataframes_have_five_columns_and_old_files_keep_one() {
+        let table = ViewPane::new("Dataframe 1", PaneKind::Dataframe)
+            .properties
+            .dataframe;
+        assert_eq!(table.column_count, 5);
+        assert_eq!(table.column_weights, [1.0, 0.5].repeat(5));
+
+        let old: ViewProperties = serde_json::from_str("{}").expect("properties");
+        assert_eq!(old.dataframe.column_count, 1);
     }
 
     #[test]

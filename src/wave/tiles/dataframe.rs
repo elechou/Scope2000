@@ -1393,7 +1393,6 @@ mod tests {
     fn dataframe_column_weights_default_to_one_to_half_and_persist() {
         let mut pane = ViewPane::new("Live", PaneKind::Dataframe);
         assert_eq!(pane.properties.dataframe.width_ratio, [1.0, 0.5]);
-        assert_eq!(pane.properties.dataframe.column_weights, vec![1.0, 0.5]);
         assert!(pane.properties.dataframe.auto_arrange_keep_structs);
         assert!(pane.properties.dataframe.auto_arrange_struct_gaps);
 
@@ -2289,6 +2288,7 @@ mod tests {
         let mut pane = ViewPane::new("Live", PaneKind::Dataframe);
         apply_dataframe_pick(&mut pane, 0, 0, &["alpha".into()]);
         apply_dataframe_pick(&mut pane, 0, 1, &["removed.var".into()]);
+        pane.set_dataframe_column_count(1); // wide enough for the full name
 
         let data = PlotData::new(10);
         let mut refresh = DataframeRefresh {

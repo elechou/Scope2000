@@ -35,19 +35,32 @@ impl ScopeApp {
         id
     }
 
-    /// Add a Dataframe pane listing `names`; nothing without any names.
-    pub(in crate::app) fn add_dataframe_with(&mut self, names: &[String]) {
+    /// List `names` in the first empty Dataframe, or in a new one if there is
+    /// none. Nothing happens without any names.
+    pub(in crate::app) fn show_in_dataframe(&mut self, names: &[String]) {
         if names.is_empty() {
             return;
         }
-        let id = self.add_pane(PaneKind::Dataframe);
+        let empty = self
+            .viewport
+            .tree
+            .tiles
+            .iter()
+            .filter(|(_, tile)| {
+                matches!(tile, egui_tiles::Tile::Pane(pane)
+                    if pane.kind == PaneKind::Dataframe && pane.series.is_empty())
+            })
+            .map(|(&id, _)| id)
+            .min_by_key(|id| id.0);
+        let id = empty.unwrap_or_else(|| self.add_pane(PaneKind::Dataframe));
         if let Some(egui_tiles::Tile::Pane(pane)) = self.viewport.tree.tiles.get_mut(id) {
             crate::wave::tiles::append_dataframe_vars(pane, names);
+            pane.auto_arrange_dataframe();
         }
     }
 
-    /// Back to the default layout. The variables the Dataframes showed are
-    /// kept, collected in one fresh Dataframe.
+    /// Back to the layout of a new project. The variables the Dataframes showed
+    /// are kept, collected in its Dataframe.
     pub(in crate::app) fn reset_layout(&mut self) {
         let mut names = Vec::new();
         let mut tiles: Vec<_> = self.viewport.tree.tiles.iter().collect();
@@ -63,7 +76,7 @@ impl ScopeApp {
         self.inspector.history_panel.width = None;
         self.ui.pending_clear_dataframe = None;
         self.reset_text_import();
-        self.add_dataframe_with(&names);
+        self.show_in_dataframe(&names);
     }
 
     /// The "Add Variables from Text" window, opened from a Dataframe's

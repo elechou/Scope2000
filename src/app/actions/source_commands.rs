@@ -889,18 +889,15 @@ mod tests {
     }
 
     fn set_time_series_vars(app: &mut ScopeApp, names: &[String]) {
-        let tile_ids: Vec<_> = app.viewport.tree.tiles.tile_ids().collect();
-        for tile_id in tile_ids {
-            let Some(egui_tiles::Tile::Pane(pane)) = app.viewport.tree.tiles.get_mut(tile_id)
-            else {
-                continue;
-            };
-            if pane.kind == PaneKind::TimeSeries {
+        let mut names = Some(names);
+        for (_, tile) in app.viewport.tree.tiles.iter_mut() {
+            if let egui_tiles::Tile::Pane(pane) = tile
+                && pane.kind == PaneKind::TimeSeries
+            {
                 pane.series.clear();
-                for name in names {
+                for name in names.take().into_iter().flatten() {
                     pane.add_series(name.clone(), egui::Color32::WHITE);
                 }
-                return;
             }
         }
     }
@@ -1132,7 +1129,7 @@ mod tests {
         ]);
         app.inspector.watch_vars.push(watch("d", 0, 3));
         app.csv.filename_template = "run_${a:.1f}".to_owned();
-        app.add_dataframe_with(&["b".to_owned(), "d".to_owned()]);
+        app.show_in_dataframe(&["b".to_owned(), "d".to_owned()]);
 
         app.request_watch_read();
         assert_eq!(
@@ -1376,7 +1373,7 @@ mod tests {
 
         app.restore_workspace_layout();
         // A variable the catalog lacks is kept too: it shows as dangling.
-        assert_eq!(dataframe_rows(app), vec![vec!["signal", "gone"]]);
+        assert_eq!(dataframe_rows(app), vec![vec!["gone", "signal"]]);
 
         let saved = app.snapshot_workspace();
         assert!(saved.pinned.is_empty());
@@ -1386,7 +1383,48 @@ mod tests {
 
         // Resetting the layout keeps the table's variables.
         app.reset_layout();
-        assert_eq!(dataframe_rows(app), vec![vec!["signal", "gone"]]);
+        assert_eq!(dataframe_rows(app), vec![vec!["gone", "signal"]]);
+    }
+
+    #[test]
+    fn layout_reset_gives_the_new_project_layout_and_keeps_dataframe_variables() {
+        let mut harness = test_harness(None);
+        let app = &mut harness.app;
+        let names = |app: &ScopeApp| -> Vec<String> {
+            let tiles = &app.viewport.tree.tiles;
+            let root = app.viewport.tree.root.and_then(|id| tiles.get(id));
+            let Some(egui_tiles::Tile::Container(egui_tiles::Container::Linear(root))) = root
+            else {
+                panic!("expected a linear root");
+            };
+            assert_eq!(root.dir, egui_tiles::LinearDir::Vertical);
+            root.children
+                .iter()
+                .map(|&id| tiles.get_pane(&id).expect("pane").name.clone())
+                .collect()
+        };
+        let new_project = [
+            "Dataframe 1",
+            "Time Series 1",
+            "Time Series 2",
+            "Time Series 3",
+        ];
+        assert_eq!(names(app), new_project);
+
+        app.show_in_dataframe(&["a".to_owned()]);
+        app.show_in_dataframe(&["b".to_owned()]);
+        assert_eq!(names(app).len(), 5);
+        app.reset_layout();
+        assert_eq!(names(app), new_project);
+        let mut shown = Vec::new();
+        for (_, tile) in app.viewport.tree.tiles.iter() {
+            if let egui_tiles::Tile::Pane(pane) = tile
+                && pane.kind == PaneKind::Dataframe
+            {
+                shown.extend(pane.series.iter().map(|series| series.var_name.clone()));
+            }
+        }
+        assert_eq!(shown, ["a", "b"]);
     }
 
     #[test]

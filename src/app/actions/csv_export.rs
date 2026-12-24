@@ -463,7 +463,7 @@ mod tests {
                 write_history: Vec::new(),
             });
         }
-        app.add_dataframe_with(&["df_alpha".to_owned(), "ctrl_v10".to_owned()]);
+        app.show_in_dataframe(&["df_alpha".to_owned(), "ctrl_v10".to_owned()]);
 
         let scalars = app.snapshot_dataframe_vars();
         assert_eq!(

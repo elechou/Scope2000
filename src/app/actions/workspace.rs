@@ -70,13 +70,13 @@ impl ScopeApp {
     }
 
     /// Workspaces saved before the Dataframe table kept a separate list of
-    /// pinned variables. Give them a Dataframe pane of their own, once.
+    /// pinned variables. Move them into a Dataframe, once.
     fn migrate_pinned_variables(&mut self) {
         let names: Vec<String> = std::mem::take(&mut self.workspace.pinned)
             .into_iter()
             .map(|pinned| pinned.var_name)
             .collect();
-        self.add_dataframe_with(&names);
+        self.show_in_dataframe(&names);
     }
 
     /// Workspaces saved before each Dataframe had its own auto-refresh switch

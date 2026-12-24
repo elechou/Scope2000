@@ -427,10 +427,14 @@ impl<'a> MyTilesDelegate<'a> {
     }
 }
 
-/// Create a default tile tree with one empty time-series plot.
+/// The layout of a new project: a Dataframe above three time-series plots.
 pub fn create_default_tree() -> egui_tiles::Tree<ViewPane> {
     let mut tiles = egui_tiles::Tiles::default();
-    let plot1 = tiles.insert_pane(ViewPane::new("Time Series 1", PaneKind::TimeSeries));
-    let root = tiles.insert_tab_tile(vec![plot1]);
+    let mut panes = vec![tiles.insert_pane(ViewPane::new("Dataframe 1", PaneKind::Dataframe))];
+    for n in 1..=3 {
+        let name = format!("Time Series {n}");
+        panes.push(tiles.insert_pane(ViewPane::new(name, PaneKind::TimeSeries)));
+    }
+    let root = tiles.insert_vertical_tile(panes);
     egui_tiles::Tree::new(egui::Id::unique("viewport"), root, tiles)
 }
