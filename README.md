@@ -65,8 +65,9 @@ come exclusively from the native Viewer2000 service model through `V2kSource`.
 The left panel stays visible and holds the project, system state, and Variable
 Controller; the Wave, Selection, and Console panels collapse. Variables reach
 the tables and plots from three places: a click on an empty table cell opens a
-searchable picker, the floating Variable List offers the whole catalog for
-dragging, and a Dataframe can collect every variable a pasted text mentions.
+searchable picker, as does the + button of each pane in the Wave Layout list;
+the floating Variable List offers the whole catalog for dragging; and a
+Dataframe can collect every variable a pasted text mentions.
 
 - **Variable Controller** lists variables to watch and tune. Clicking the value
   of a parameter opens a write popup with its write history; every other

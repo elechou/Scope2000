@@ -1,7 +1,10 @@
 use eframe::egui;
 
-use crate::theme::{self, GLYPH_EYE, GLYPH_EYE_SLASH, GLYPH_MINUS};
+use crate::theme::{self, GLYPH_EYE, GLYPH_EYE_SLASH, GLYPH_MINUS, GLYPH_PLUS};
 use crate::variable::InspectorState;
+use crate::variable::panel::{
+    VarPickerAction, VarPickerOwner, is_var_picker_open, show_var_picker_popup, toggle_var_picker,
+};
 use crate::wave::dnd::{self, DragSource, VarDragPayload};
 use crate::wave::pane::{PaneKind, ViewPane};
 use crate::wave::selection::Selection;
@@ -192,6 +195,19 @@ pub fn show_blueprint(
                 // Custom header bar
                 let desired = egui::vec2(ui.available_width(), 24.0);
                 let (rect, resp) = ui.allocate_exact_size(desired, egui::Sense::click_and_drag());
+                let plus_rect = egui::Rect::from_min_size(
+                    egui::pos2(rect.left() + 2.0, rect.top()),
+                    egui::vec2(20.0, rect.height()),
+                );
+                let plus_resp = can_edit_variable_refs.then(|| {
+                    ui.interact(
+                        plus_rect,
+                        resp.id.with("add_variable"),
+                        egui::Sense::click(),
+                    )
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text("Add variables")
+                });
 
                 let show_children = v.pane_kind != PaneKind::Dataframe;
                 let collapse_id = ui.make_persistent_id(("bp_open", id));
@@ -205,6 +221,17 @@ pub fn show_blueprint(
                 if resp.clicked() {
                     actions.push(BlueprintAction::SelectPane(id));
                 }
+
+                let picker = VarPickerOwner::WaveLayout(id);
+                let just_opened = plus_resp.as_ref().is_some_and(|resp| resp.clicked())
+                    && toggle_var_picker(ui.ctx(), picker.clone(), 0);
+                if let Some(VarPickerAction::Pick { names, .. }) =
+                    show_var_picker_popup(ui, &picker, inspector, plus_rect, just_opened, false)
+                {
+                    actions.push(BlueprintAction::AddVarsToPane(id, names));
+                    ui.data_mut(|d| d.insert_temp(collapse_id, true));
+                }
+
                 if resp.hovered() && !drag_in_flight {
                     actions.push(BlueprintAction::HoverPane(id));
                 }
@@ -317,8 +344,28 @@ pub fn show_blueprint(
                         theme::TEXT_DEFAULT
                     };
                     let text_color = text_color.gamma_multiply(row_alpha);
+                    let picker_open = is_var_picker_open(ui.ctx(), &picker, 0);
+                    let plus_hovered = plus_resp.as_ref().is_some_and(|resp| resp.hovered());
+                    if picker_open || (plus_hovered && !drag_in_flight) {
+                        ui.painter().rect_filled(
+                            plus_rect.shrink2(egui::vec2(0.0, 2.0)),
+                            3.0,
+                            theme::WIDGET_ACTIVE,
+                        );
+                    }
+                    ui.painter().text(
+                        plus_rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        GLYPH_PLUS,
+                        egui::FontId::proportional(11.0),
+                        if plus_resp.is_some() {
+                            text_color
+                        } else {
+                            text_color.gamma_multiply(0.4)
+                        },
+                    );
                     let icon_pos = egui::pos2(
-                        rect.left() + 6.0,
+                        plus_rect.right() + 4.0,
                         rect.center().y - theme::ICON_SIZE.y / 2.0,
                     );
                     let icon_rect = egui::Rect::from_min_size(icon_pos, theme::ICON_SIZE);
@@ -329,7 +376,7 @@ pub fn show_blueprint(
                             .tint(text_color),
                     );
                     ui.painter().text(
-                        rect.left_center() + egui::vec2(6.0 + theme::ICON_SIZE.x + 4.0, 0.0),
+                        egui::pos2(icon_rect.right() + 4.0, rect.center().y),
                         egui::Align2::LEFT_CENTER,
                         &title,
                         font,
@@ -978,5 +1025,93 @@ mod tests {
             !has_text("df_hidden_var"),
             "Dataframe variables must not appear under Dataframe in Wave Layout"
         );
+    }
+
+    #[test]
+    fn plus_button_adds_picked_variables_to_the_pane() {
+        let ctx = egui::Context::default();
+        theme::setup_fonts_and_icons(&ctx);
+        theme::apply_theme(&ctx);
+        let mut inspector = InspectorState::default();
+        inspector.set_descriptors(vec![crate::variable::test_support::param("speed")]);
+
+        let mut tiles = egui_tiles::Tiles::default();
+        let wave = tiles.insert_pane(ViewPane::new("Time Series 1", PaneKind::TimeSeries));
+        let root = tiles.insert_vertical_tile(vec![wave]);
+        let mut tree = egui_tiles::Tree::new(egui::Id::unique("bp_plus"), root, tiles);
+        let mut selection = Selection::None;
+        let mut frame = |events, can_edit, selection: &mut Selection| {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(pos2(0., 0.), vec2(400., 600.))),
+                events,
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| {
+                let mut vp = ViewportPanelState {
+                    tree: &mut tree,
+                    blueprint_order: &mut vec![wave],
+                    selection,
+                    hovered_tile: &mut None,
+                    hovered_blueprint_var: &mut None,
+                    hovered_plot_var: &mut None,
+                    drop_hover_panel: &mut false,
+                    drop_action: &mut None,
+                    pending_clear_dataframe: &mut None,
+                    text_import_request: &mut None,
+                };
+                show_blueprint(ui, &mut vp, &inspector, 32, can_edit);
+            });
+            out.textures_delta.clear();
+            out
+        };
+        let find = |out: &egui::FullOutput, needle: &str| {
+            out.shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == needle => {
+                    Some(t.visual_bounding_rect().center())
+                }
+                _ => None,
+            })
+        };
+        let click = |pos| {
+            let button = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            vec![egui::Event::PointerMoved(pos), button(true), button(false)]
+        };
+
+        frame(vec![], true, &mut selection);
+        let out = frame(vec![], true, &mut selection);
+        let plus = find(&out, GLYPH_PLUS).expect("plus button");
+        assert!(plus.x < find(&out, "Time Series 1").expect("title").x);
+        assert_eq!(find(&out, "speed"), None);
+        // Without permission to edit the layout it is part of the title bar.
+        let picker = VarPickerOwner::WaveLayout(wave);
+        let mut blocked = Selection::None;
+        frame(vec![], false, &mut blocked);
+        frame(click(plus), false, &mut blocked);
+        assert_eq!(blocked, Selection::Pane(wave));
+        assert!(!is_var_picker_open(&ctx, &picker, 0));
+
+        frame(vec![], true, &mut selection);
+        frame(click(plus), true, &mut selection);
+        frame(vec![], true, &mut selection);
+        let out = frame(vec![], true, &mut selection);
+        let speed = find(&out, "speed").expect("variable in the picker");
+        frame(click(speed), true, &mut selection);
+        frame(vec![], true, &mut selection);
+
+        assert_eq!(
+            selection,
+            Selection::None,
+            "the button is not the title bar"
+        );
+
+        let pane = tree.tiles.get_pane(&wave).expect("pane");
+        assert_eq!(pane.series.len(), 1);
+        assert_eq!(pane.series[0].var_name, "speed");
+        assert!(!is_var_picker_open(&ctx, &picker, 0));
     }
 }

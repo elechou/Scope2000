@@ -79,6 +79,7 @@ pub const ICON_DND_TRASH: &str = "bytes://icon_dnd_trash.svg";
 pub const ICON_SIZE: egui::Vec2 = egui::Vec2::new(14.0, 14.0);
 
 // ---- Nerd Font (Font Awesome) glyphs used for row action buttons ----
+pub const GLYPH_PLUS: &str = "\u{f067}";
 pub const GLYPH_MINUS: &str = "\u{f068}";
 pub const GLYPH_EYE: &str = "\u{f06e}";
 pub const GLYPH_EYE_SLASH: &str = "\u{f070}";

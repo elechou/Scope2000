@@ -39,7 +39,10 @@ const VAR_CTRL_DEFAULT_ROWS: usize = 20;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum VarPickerOwner {
     VariableController,
+    /// A Dataframe pane and its column.
     Dataframe(egui_tiles::TileId, usize),
+    /// The "+" button of a pane in the Wave Layout list.
+    WaveLayout(egui_tiles::TileId),
 }
 
 #[derive(Clone, Debug)]
@@ -1487,7 +1490,8 @@ pub(crate) enum VarPickerAction {
     Clear { row_index: usize },
 }
 
-/// Show the shared variable picker dropdown anchored to a clicked Name cell.
+/// Show the shared variable picker dropdown anchored to a clicked Name cell or
+/// "+" button.
 /// Returns a [`VarPickerAction`] when the user selects a variable/struct or clears the cell.
 pub(crate) fn show_var_picker_popup(
     ui: &egui::Ui,
@@ -1547,7 +1551,10 @@ pub(crate) fn show_var_picker_popup(
                     let btn_size =
                         egui::vec2(theme::ACTION_BUTTON_HEIGHT, theme::ACTION_BUTTON_HEIGHT);
                     let gap = 4.0;
-                    let edit_w = (popup_width - btn_size.x * 2.0 - gap * 2.0).max(80.0);
+                    // The Wave Layout list adds variables; it has no cell to clear.
+                    let has_cell = !matches!(owner, VarPickerOwner::WaveLayout(_));
+                    let buttons = if has_cell { 2.0 } else { 1.0 };
+                    let edit_w = (popup_width - (btn_size.x + gap) * buttons).max(80.0);
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = gap;
                         let edit_resp = ui.add_sized(
@@ -1570,15 +1577,16 @@ pub(crate) fn show_var_picker_popup(
                             edit_resp.request_focus();
                         }
 
-                        if theme::action_button_response_w(
-                            ui,
-                            ICON_TRASH,
-                            theme::RED,
-                            cell_occupied,
-                            theme::ACTION_BUTTON_HEIGHT,
-                        )
-                        .on_hover_text("Clear cell")
-                        .clicked()
+                        if has_cell
+                            && theme::action_button_response_w(
+                                ui,
+                                ICON_TRASH,
+                                theme::RED,
+                                cell_occupied,
+                                theme::ACTION_BUTTON_HEIGHT,
+                            )
+                            .on_hover_text("Clear cell")
+                            .clicked()
                         {
                             clear_cell = true;
                         }
