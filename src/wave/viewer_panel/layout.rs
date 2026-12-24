@@ -149,6 +149,22 @@ fn show_pane_selection(
                 ui.end_row();
             });
 
+        // ---- Trigger ----
+        section_heading(ui, "Trigger");
+        ui.add_space(1.0);
+        egui::Grid::new("trigger_grid")
+            .num_columns(2)
+            .spacing([8.0, 2.0])
+            .show(ui, |ui| {
+                prop_label(ui, "Color");
+                theme::color_swatch(ui, &mut props.trigger_color);
+                ui.end_row();
+
+                prop_label(ui, "Visible");
+                ui.checkbox(&mut props.trigger_visible, "");
+                ui.end_row();
+            });
+
         // ---- Time axis ----
         section_heading(ui, "Time axis");
         ui.add_space(1.0);

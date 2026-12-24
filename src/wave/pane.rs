@@ -293,7 +293,10 @@ pub struct ViewProperties {
     pub background: egui::Color32,
     pub show_grid: bool,
     pub legend_visible: bool,
+    /// Marker line at the trigger instant (t = 0).
     pub trigger_visible: bool,
+    #[serde(with = "color32_serde")]
+    pub trigger_color: egui::Color32,
     pub legend_corner: LegendCorner,
     pub sync_time_axis: bool,
     pub time_axis_range: AxisRange,
@@ -321,6 +324,7 @@ impl Default for ViewProperties {
             show_grid: true,
             legend_visible: true,
             trigger_visible: true,
+            trigger_color: crate::theme::YELLOW,
             legend_corner: LegendCorner::default(),
             sync_time_axis: true,
             time_axis_range: AxisRange::Auto,
@@ -649,9 +653,10 @@ mod tests {
     }
 
     #[test]
-    fn missing_trigger_visibility_defaults_to_visible() {
+    fn missing_trigger_settings_default_to_a_visible_yellow_marker() {
         let props: ViewProperties = serde_json::from_str("{}").expect("properties");
 
         assert!(props.trigger_visible);
+        assert_eq!(props.trigger_color, crate::theme::YELLOW);
     }
 }

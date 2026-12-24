@@ -13,22 +13,13 @@ use super::MyTilesDelegate;
 use crate::theme;
 use crate::wave::data::TimeSeries;
 use crate::wave::dnd::{self, VarDragPayload};
-use crate::wave::pane::{AxisRange, LegendCorner};
+use crate::wave::pane::{AxisRange, LegendCorner, SeriesConfig};
 use crate::wave::selection::Selection;
 
 const GRID_SPACING_MIN_PX: f64 = 8.0;
 const Y_AXIS_SIDE_MARGIN: f32 = 4.0;
 const MIN_X_AXIS_THICKNESS: f32 = 18.0;
 const MIN_Y_AXIS_THICKNESS: f32 = 36.0;
-const TRIGGER_ITEM_LABEL: &str = "Trigger";
-const TRIGGER_ITEM_ID_SALT: &str = "scope2000_trigger_marker";
-
-/// What the trigger marker's plot `ItemId` hashes from. Hand this, not a
-/// finished `ItemId`, to `.id()`: `.id()` hashes its argument, so an `ItemId`
-/// would be hashed twice and never match the legend's hidden set.
-fn trigger_item_key(tile_id: TileId) -> (&'static str, u64) {
-    (TRIGGER_ITEM_ID_SALT, tile_id.0)
-}
 
 /// egui_plot calls initialize after applying linked axes, pan and zoom.
 /// Defer M4 until then so the columns match this frame's time range.
@@ -109,6 +100,34 @@ fn axis_bounds_for_layout(
     }
 }
 
+/// Padded `(x, y)` ranges for auto-fit. Hidden curves don't count, unless all
+/// of them are hidden: then the axes stay where the data is.
+fn auto_fit_ranges(series: &[(&SeriesConfig, &TimeSeries)]) -> ((f64, f64), (f64, f64)) {
+    let any_visible = series.iter().any(|(config, _)| config.visible);
+    let mut x = (f64::INFINITY, f64::NEG_INFINITY);
+    let mut y = (f64::INFINITY, f64::NEG_INFINITY);
+    for (config, ts) in series {
+        if (config.visible || !any_visible)
+            && let Some(bounds) = ts.bounds()
+        {
+            x = (x.0.min(bounds.x_min), x.1.max(bounds.x_max));
+            y = (y.0.min(bounds.y_min), y.1.max(bounds.y_max));
+        }
+    }
+    let pad = |(lo, hi): (f64, f64)| -> (f64, f64) {
+        if !lo.is_finite() || !hi.is_finite() {
+            return (0.0, 1.0);
+        }
+        let range = hi - lo;
+        if !range.is_finite() || range <= 0.0 {
+            return (lo - 1.0, hi + 1.0);
+        }
+        let m = range * 0.05 / 2.0;
+        (lo - m, hi + m)
+    };
+    (pad(x), pad(y))
+}
+
 fn default_axis_tick_label(mark: egui_plot::GridMark) -> String {
     let num_decimals = (-mark.step_size.log10().round()).max(0.0) as usize;
     egui::emath::format_with_decimals_in_range(mark.value, num_decimals..=num_decimals)
@@ -186,14 +205,10 @@ impl<'a> MyTilesDelegate<'a> {
         pane: &mut crate::wave::pane::ViewPane,
     ) -> egui_tiles::UiResponse {
         let plot_id = egui::Id::unique(("scope2000_plot", tile_id));
-        let trigger_item_id = ItemId::new(trigger_item_key(tile_id));
 
         let had_plot_memory = if let Some(mut mem) = egui_plot::PlotMemory::load(ui.ctx(), plot_id)
         {
             mem.hidden_items.clear();
-            if !pane.properties.trigger_visible {
-                mem.hidden_items.insert(trigger_item_id);
-            }
             for s in pane.series.iter().filter(|s| !s.visible) {
                 mem.hidden_items.insert(ItemId::new(s.label()));
             }
@@ -211,6 +226,7 @@ impl<'a> MyTilesDelegate<'a> {
         let show_grid = props.show_grid;
         let legend_visible = props.legend_visible;
         let legend_corner = props.legend_corner;
+        let trigger_color = props.trigger_visible.then_some(props.trigger_color);
         let sync_time_axis = props.sync_time_axis;
         let time_range = props.time_axis_range.clone();
         let scalar_range = props.scalar_axis_range.clone();
@@ -228,32 +244,7 @@ impl<'a> MyTilesDelegate<'a> {
         let has_time_axis_data = !series_data.is_empty();
         let apply_pending = std::mem::take(&mut pane.properties.axis_apply_pending);
 
-        let (padded_x, padded_y) = {
-            let mut x_min = f64::INFINITY;
-            let mut x_max = f64::NEG_INFINITY;
-            let mut y_min = f64::INFINITY;
-            let mut y_max = f64::NEG_INFINITY;
-            for (_, ts) in &series_data {
-                if let Some(bounds) = ts.bounds() {
-                    x_min = x_min.min(bounds.x_min);
-                    x_max = x_max.max(bounds.x_max);
-                    y_min = y_min.min(bounds.y_min);
-                    y_max = y_max.max(bounds.y_max);
-                }
-            }
-            let pad = |lo: f64, hi: f64| -> (f64, f64) {
-                if !lo.is_finite() || !hi.is_finite() {
-                    return (0.0, 1.0);
-                }
-                let range = hi - lo;
-                if !range.is_finite() || range <= 0.0 {
-                    return (lo - 1.0, hi + 1.0);
-                }
-                let m = range * 0.05 / 2.0;
-                (lo - m, hi + m)
-            };
-            (pad(x_min, x_max), pad(y_min, y_max))
-        };
+        let (padded_x, padded_y) = auto_fit_ranges(&series_data);
 
         let (inner_resp, payload) =
             ui.dnd_drop_zone::<VarDragPayload, _>(egui::Frame::default(), |ui| {
@@ -336,11 +327,13 @@ impl<'a> MyTilesDelegate<'a> {
                         }
                     }
 
-                    if let Some(x) = trigger_x {
+                    if let Some(x) = trigger_x
+                        && let Some(color) = trigger_color
+                    {
                         plot_ui.vline(
-                            VLine::new(TRIGGER_ITEM_LABEL, x)
-                                .id(trigger_item_key(tile_id))
-                                .color(theme::YELLOW)
+                            // Without a name it stays out of the legend.
+                            VLine::new("", x)
+                                .color(color)
                                 .style(LineStyle::dashed_dense())
                                 .width(1.0_f32)
                                 .allow_hover(false),
@@ -399,9 +392,6 @@ impl<'a> MyTilesDelegate<'a> {
         };
 
         if had_plot_memory && let Some(mem) = egui_plot::PlotMemory::load(ui.ctx(), plot_id) {
-            if trigger_x.is_some() {
-                pane.properties.trigger_visible = !mem.hidden_items.contains(&trigger_item_id);
-            }
             for s in pane.series.iter_mut() {
                 let id = ItemId::new(s.label());
                 s.visible = !mem.hidden_items.contains(&id);
@@ -438,17 +428,11 @@ impl<'a> MyTilesDelegate<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::wave::pane::{PaneKind, ViewPane};
 
     /// Visibility sync and hover highlight key plot items by these ids.
     #[test]
     fn plot_item_ids_match_their_keys() {
-        let tile_id = TileId::from_u64(7);
-        let marker = VLine::new(TRIGGER_ITEM_LABEL, 0.0).id(trigger_item_key(tile_id));
-        assert_eq!(
-            PlotItem::id(&marker),
-            ItemId::new(trigger_item_key(tile_id))
-        );
-
         let data = TimeSeries::new(0);
         let series = WaveLine::new("v_dc", &data, 1, egui::Stroke::NONE);
         assert_eq!(PlotItem::id(&series), ItemId::new("v_dc"));
@@ -500,5 +484,154 @@ mod tests {
                 );
             }
         });
+    }
+
+    struct Plot {
+        ctx: egui::Context,
+        data: crate::wave::data::PlotData,
+        pane: ViewPane,
+        time: f64,
+    }
+
+    impl Plot {
+        /// `small` spans 0..1 and `big` 0..100, over the same second.
+        fn new() -> Self {
+            let ctx = egui::Context::default();
+            theme::setup_fonts_and_icons(&ctx);
+            theme::apply_theme(&ctx);
+            let mut data = crate::wave::data::PlotData::new(100);
+            for (name, max) in [("small", 1.0), ("big", 100.0)] {
+                for i in 0..100 {
+                    data.push(name, f64::from(i - 50) * 0.01, f64::from(i) * max / 99.0);
+                }
+            }
+            data.set_trigger_tick(0);
+            let mut pane = ViewPane::new("Time Series 1", PaneKind::TimeSeries);
+            for name in ["small", "big"] {
+                pane.add_series(name.into(), egui::Color32::WHITE);
+            }
+            Self {
+                ctx,
+                data,
+                pane,
+                time: 0.0,
+            }
+        }
+
+        fn frame(&mut self, events: Vec<egui::Event>) -> egui::FullOutput {
+            self.time += 0.05;
+            let input = egui::RawInput {
+                time: Some(self.time),
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(800.0, 400.0),
+                )),
+                events,
+                ..Default::default()
+            };
+            let inspector = crate::variable::InspectorState::default();
+            let mut out = self.ctx.run_ui(input, |ui| {
+                let mut delegate = MyTilesDelegate {
+                    data: &self.data,
+                    inspector: &inspector,
+                    refresh: &mut crate::wave::tiles::DataframeRefresh {
+                        enabled: false,
+                        requested: None,
+                    },
+                    selection: &mut Selection::None,
+                    drop_hover_tile: None,
+                    drop_hover_is_internal_move: false,
+                    highlight_var: None,
+                    hovered_plot_var: None,
+                    pending_cross_pane_move: None,
+                    drop_feedback: None,
+                    time_axis_sync_group: None,
+                    scope_channel_limit: 32,
+                    scope_channel_names: Default::default(),
+                    can_edit_variable_refs: true,
+                };
+                let _ = delegate.time_series_ui(ui, TileId::from_u64(7), &mut self.pane);
+            });
+            out.textures_delta.clear();
+            out
+        }
+    }
+
+    #[test]
+    fn double_click_fits_the_visible_curves_only() {
+        let mut plot = Plot::new();
+        plot.frame(vec![]);
+        plot.frame(vec![]);
+        assert!(plot.pane.properties.last_bounds_y.1 > 100.0);
+
+        // Zoomed in by hand, `big` hidden: double-click fits `small`.
+        plot.pane.series[1].visible = false;
+        plot.pane.properties.scalar_axis_range = AxisRange::Manual { min: 0.2, max: 0.3 };
+        plot.pane.properties.axis_apply_pending = true;
+        plot.frame(vec![]);
+        assert_eq!(plot.pane.properties.last_bounds_y, (0.2, 0.3));
+        let pos = egui::pos2(300.0, 200.0);
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        plot.frame(vec![egui::Event::PointerMoved(pos)]);
+        for pressed in [true, false, true, false] {
+            plot.frame(vec![button(pressed)]);
+        }
+        plot.frame(vec![]);
+        let props = &plot.pane.properties;
+        assert!(matches!(props.scalar_axis_range, AxisRange::Auto));
+        assert!((props.last_bounds_y.0 + 0.025).abs() < 1e-6);
+        assert!((props.last_bounds_y.1 - 1.025).abs() < 1e-6);
+
+        // Nothing visible: the axes stay on the data.
+        plot.pane.series[0].visible = false;
+        plot.frame(vec![]);
+        assert!(plot.pane.properties.last_bounds_y.1 > 100.0);
+    }
+
+    #[test]
+    fn trigger_marker_follows_its_settings_and_stays_out_of_the_legend() {
+        let mut plot = Plot::new();
+        plot.frame(vec![]);
+        let marker_color = |out: &egui::FullOutput, color: egui::Color32| {
+            out.shapes.iter().any(|s| {
+                matches!(&s.shape, egui::Shape::LineSegment { stroke, .. } if stroke.color == color)
+            })
+        };
+        let out = plot.frame(vec![]);
+        assert!(marker_color(&out, theme::YELLOW));
+        let texts: Vec<&str> = out
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some(t.galley.text()),
+                _ => None,
+            })
+            .collect();
+        assert!(texts.contains(&"small"), "legend: {texts:?}");
+        assert!(!texts.contains(&"Trigger"));
+
+        plot.pane.properties.trigger_color = egui::Color32::LIGHT_BLUE;
+        let out = plot.frame(vec![]);
+        assert!(marker_color(&out, egui::Color32::LIGHT_BLUE));
+        assert!(!marker_color(&out, theme::YELLOW));
+
+        plot.pane.properties.trigger_visible = false;
+        assert!(!marker_color(
+            &plot.frame(vec![]),
+            egui::Color32::LIGHT_BLUE
+        ));
+
+        // A stream has no trigger instant to mark.
+        plot.pane.properties.trigger_visible = true;
+        plot.data.trigger_time = None;
+        assert!(!marker_color(
+            &plot.frame(vec![]),
+            egui::Color32::LIGHT_BLUE
+        ));
     }
 }
