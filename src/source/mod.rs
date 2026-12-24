@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::sync::mpsc;
 use std::thread;
 
+use chrono::{DateTime, Local};
 use serde::{Deserialize, Serialize};
 
 use crate::variable::InspectorView;
@@ -545,6 +546,7 @@ pub enum SourceEvent {
         indexes: Vec<usize>,
         values: Vec<u32>,
         target: ReadTarget,
+        received_at: DateTime<Local>,
     },
     ChannelsBound {
         bind_sequence: u16,
@@ -576,10 +578,13 @@ pub enum SourceEvent {
         capture_id: u16,
         trigger_tick: u32,
         blocks: Vec<ScopeBlock>,
+        /// When its last block arrived.
+        received_at: DateTime<Local>,
     },
     Blocks {
         mode: ScopeMode,
         blocks: Vec<ScopeBlock>,
+        received_at: DateTime<Local>,
     },
     StreamGap {
         expected: u16,

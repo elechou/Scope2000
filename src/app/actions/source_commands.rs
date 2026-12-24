@@ -788,10 +788,8 @@ impl ScopeApp {
     fn catalog_value_dc_voltage(&self, channel: u8) -> Option<f64> {
         let index = self.dc_voltage_descriptor_index(channel)?;
         self.inspector
-            .values
-            .get(index)
-            .copied()
-            .flatten()
+            .measured(index)
+            .map(|reading| reading.value)
             .filter(|value| value.is_finite())
     }
 
@@ -912,7 +910,11 @@ mod tests {
             descriptor("v2k_cal.result"),
             descriptor("v2k_cal.applied_src"),
         ]);
-        harness.app.inspector.values = vec![Some(2.0), Some(1.0), Some(2.0)];
+        let set_latest = |app: &mut ScopeApp, values: &[f64]| {
+            let values: Vec<_> = values.iter().copied().map(Some).collect();
+            app.inspector.set_latest(&values);
+        };
+        set_latest(&mut harness.app, &[2.0, 1.0, 2.0]);
 
         assert!(harness.app.current_zeroing_start_ready());
         assert_eq!(harness.app.current_zeroing_start_block_reason(), None);
@@ -923,7 +925,7 @@ mod tests {
         ));
 
         harness.app.hardware.clear_system_command_state();
-        harness.app.inspector.values[1] = Some(0.0);
+        set_latest(&mut harness.app, &[2.0, 0.0, 2.0]);
         assert!(!harness.app.current_zeroing_start_ready());
         assert_eq!(
             harness.app.current_zeroing_start_block_reason(),
@@ -941,7 +943,7 @@ mod tests {
             descriptor("v2k_adc.voltage.vt1"),
             descriptor("v2k_adc.voltage.vt2"),
         ]);
-        harness.app.inspector.values = vec![Some(48.0), Some(48.0)];
+        harness.app.inspector.set_latest(&[Some(48.0), Some(48.0)]);
         harness.app.config.voltage_protect = VoltageProtectConfig {
             enabled: true,
             min_voltage: 20.0,
@@ -956,12 +958,12 @@ mod tests {
         ));
 
         harness.app.hardware.clear_system_command_state();
-        harness.app.inspector.values[1] = Some(65.0);
+        harness.app.inspector.set_latest(&[Some(48.0), Some(65.0)]);
         assert!(harness.app.voltage_protect_start_block_reason().is_some());
         harness.app.start_system();
         assert!(harness.commands.try_recv().is_err());
 
-        harness.app.inspector.values[1] = None;
+        harness.app.inspector.set_latest(&[Some(48.0), None]);
         assert!(harness.app.voltage_protect_start_block_reason().is_some());
         harness.app.start_system();
         assert!(harness.commands.try_recv().is_err());
@@ -1112,9 +1114,18 @@ mod tests {
                 values: vec![value.to_bits(); indexes.len()],
                 indexes,
                 target,
+                received_at: chrono::Local::now(),
             })
             .unwrap();
         harness.app.poll_events();
+    }
+
+    fn shown(app: &ScopeApp, view: InspectorView, index: usize) -> Option<f64> {
+        Some(app.inspector.shown(view, index)?.value)
+    }
+
+    fn measured(app: &ScopeApp, index: usize) -> Option<f64> {
+        Some(app.inspector.measured(index)?.value)
     }
 
     #[test]
@@ -1156,7 +1167,7 @@ mod tests {
 
         answer(&mut harness, first[0].clone(), 1.5);
         assert_eq!(poll(&mut harness).len(), 1);
-        assert_eq!(harness.app.inspector.measured(0), Some(1.5));
+        assert_eq!(measured(&harness.app, 0), Some(1.5));
     }
 
     #[test]
@@ -1199,17 +1210,16 @@ mod tests {
         let reads = poll(&mut harness);
         assert_eq!(reads, vec![(vec![0], targeted(fast_view))]);
         answer(&mut harness, reads[0].clone(), 2.0);
-        let inspector = &harness.app.inspector;
-        assert_eq!(inspector.shown(fast_view, 0), Some(2.0));
-        assert_eq!(inspector.shown(slow_view, 0), Some(1.0));
-        assert_eq!(inspector.measured(0), Some(2.0));
+        assert_eq!(shown(&harness.app, fast_view, 0), Some(2.0));
+        assert_eq!(shown(&harness.app, slow_view, 0), Some(1.0));
+        assert_eq!(measured(&harness.app, 0), Some(2.0));
 
         // The refresh button reads its own table only.
         harness.app.request_dataframe_read(slow);
         let reads = poll(&mut harness);
         assert_eq!(reads, vec![(vec![0, 1], targeted(slow_view))]);
         answer(&mut harness, reads[0].clone(), 3.0);
-        assert_eq!(harness.app.inspector.shown(fast_view, 0), Some(2.0));
+        assert_eq!(shown(&harness.app, fast_view, 0), Some(2.0));
 
         // Pausing one table keeps the other polling.
         pane(&mut harness.app, slow)
@@ -1221,7 +1231,7 @@ mod tests {
         let reads = poll(&mut harness);
         assert_eq!(reads, vec![(vec![0], targeted(fast_view))]);
         answer(&mut harness, reads[0].clone(), 4.0);
-        assert_eq!(harness.app.inspector.shown(slow_view, 0), Some(3.0));
+        assert_eq!(shown(&harness.app, slow_view, 0), Some(3.0));
 
         // Switching it back on, or adding a variable another table already
         // has, reads that table right away.
@@ -1250,15 +1260,17 @@ mod tests {
             .inspector
             .set_descriptors(vec![descriptor("signal")]);
         let view = InspectorView::Controller;
-        assert_eq!(harness.app.inspector.shown(view, 0), None);
+        assert_eq!(shown(&harness.app, view, 0), None);
         harness.app.request_watch_read();
         let read = poll(&mut harness).remove(0);
         answer(&mut harness, read, 2.0);
-        harness
-            .app
-            .inspector
-            .update_values(&[0], vec![9f32.to_bits()], &ReadTarget::NO_VIEW);
-        assert_eq!(harness.app.inspector.shown(view, 0), Some(2.0));
+        harness.app.inspector.update_values(
+            &[0],
+            vec![9f32.to_bits()],
+            &ReadTarget::NO_VIEW,
+            chrono::Local::now(),
+        );
+        assert_eq!(shown(&harness.app, view, 0), Some(2.0));
     }
 
     #[test]
@@ -1325,6 +1337,7 @@ mod tests {
                 .send(SourceEvent::Values {
                     read_sequence: position as u32,
                     target: ReadTarget::NO_VIEW,
+                    received_at: chrono::Local::now(),
                     values: indexes
                         .iter()
                         .map(|&index| (index as f32).to_bits())

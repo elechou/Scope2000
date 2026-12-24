@@ -1,5 +1,7 @@
 use std::path::{Path, PathBuf};
 
+use chrono::{DateTime, Local};
+
 /// Resolved variable value for filename template expansion.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum TemplateValue {
@@ -140,11 +142,8 @@ pub(crate) fn template_var_names(template: &str) -> Vec<String> {
     vars
 }
 
-/// Frozen copy of wave and/or scalar data, ready for CSV writing.
+/// Frozen copy of the wave view, ready for CSV writing.
 pub struct CsvSnapshot {
-    /// Optional scalar rows inserted at the start of the CSV
-    /// (row 1: sorted unique variable names, row 2: raw natural values).
-    pub dataframe_vars: Vec<(String, Option<f64>)>,
     /// Column headers sorted alphabetically by variable name.
     pub channel_names: Vec<String>,
     /// Shared trigger-relative time axis in seconds.
@@ -153,31 +152,28 @@ pub struct CsvSnapshot {
     pub values: Vec<Vec<f64>>,
 }
 
-/// Write a `CsvSnapshot` to disk: optional 2-row scalar block followed by
-/// `trigger_time_s` + one column per wave channel. Shared by the CSV export
-/// and the Script Runner's `save_csv()`.
+/// One line of a `.vars.csv`: what a table showed for a variable.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VarRow {
+    pub table: String,
+    /// When the value arrived from the device; `None` if it never did.
+    pub read_at: Option<DateTime<Local>>,
+    pub variable: String,
+    pub value: Option<f64>,
+}
+
+/// What one save writes. The wave and the tables have different shapes, so
+/// each gets a file that a CSV reader can load as it is.
+pub struct CsvExport {
+    pub wave: Option<CsvSnapshot>,
+    pub vars: Vec<VarRow>,
+}
+
+/// Write the wave: `trigger_time_s` + one column per channel. Used by the GUI
+/// export (background thread) and by sequencer captures (synchronously on the
+/// script worker), so both files have the same format.
 pub(crate) fn write_csv_file(path: &Path, snapshot: &CsvSnapshot) -> Result<(), String> {
-    let mut wtr = csv::WriterBuilder::new()
-        .flexible(true)
-        .from_path(path)
-        .map_err(|e| e.to_string())?;
-
-    if !snapshot.dataframe_vars.is_empty() {
-        let names: Vec<&str> = snapshot
-            .dataframe_vars
-            .iter()
-            .map(|(name, _)| name.as_str())
-            .collect();
-        wtr.write_record(&names).map_err(|e| e.to_string())?;
-
-        let values: Vec<String> = snapshot
-            .dataframe_vars
-            .iter()
-            .map(|(_, val)| val.map(|v| format!("{v}")).unwrap_or_default())
-            .collect();
-        wtr.write_record(&values).map_err(|e| e.to_string())?;
-    }
-
+    let mut wtr = csv::Writer::from_path(path).map_err(|e| e.to_string())?;
     if !snapshot.channel_names.is_empty() && !snapshot.times.is_empty() {
         let mut header: Vec<&str> = Vec::with_capacity(1 + snapshot.channel_names.len());
         header.push("trigger_time_s");
@@ -202,11 +198,71 @@ pub(crate) fn write_csv_file(path: &Path, snapshot: &CsvSnapshot) -> Result<(), 
     Ok(())
 }
 
-/// Pending overwrite confirmation for Quick Snapshot.
+/// Write the tables, one line per variable.
+pub(crate) fn write_vars_csv(path: &Path, rows: &[VarRow]) -> Result<(), String> {
+    let mut wtr = csv::Writer::from_path(path).map_err(|e| e.to_string())?;
+    wtr.write_record(["table", "read_at", "variable", "value"])
+        .map_err(|e| e.to_string())?;
+    for row in rows {
+        let read_at = row
+            .read_at
+            .map(|t| t.format("%Y-%m-%d %H:%M:%S%.3f").to_string());
+        let value = row.value.map(|v| v.to_string());
+        wtr.write_record([
+            row.table.as_str(),
+            read_at.as_deref().unwrap_or_default(),
+            row.variable.as_str(),
+            value.as_deref().unwrap_or_default(),
+        ])
+        .map_err(|e| e.to_string())?;
+    }
+    wtr.flush().map_err(|e| e.to_string())
+}
+
+/// The files of one save. They share their name and differ in extension.
+#[derive(Debug, Default, PartialEq)]
+pub struct ExportPaths {
+    pub wave: Option<PathBuf>,
+    pub vars: Option<PathBuf>,
+    pub screenshot: Option<PathBuf>,
+}
+
+impl ExportPaths {
+    /// `chosen` names the wave file, or the tables' file when there is no wave.
+    pub fn new(chosen: PathBuf, export: &CsvExport, with_screenshot: bool) -> Self {
+        let mut paths = Self::default();
+        if export.wave.is_some() {
+            paths.vars = (!export.vars.is_empty()).then(|| chosen.with_extension("vars.csv"));
+            paths.screenshot = with_screenshot.then(|| chosen.with_extension("png"));
+            paths.wave = Some(chosen);
+        } else {
+            let stem = chosen.with_extension("");
+            let base = if stem.extension().is_some_and(|e| e == "vars") {
+                &stem
+            } else {
+                &chosen
+            };
+            paths.screenshot = with_screenshot.then(|| base.with_extension("png"));
+            paths.vars = Some(chosen);
+        }
+        paths
+    }
+
+    /// The files that are already there and would be overwritten.
+    pub fn existing(&self) -> Vec<&Path> {
+        [&self.wave, &self.vars, &self.screenshot]
+            .into_iter()
+            .flatten()
+            .map(PathBuf::as_path)
+            .filter(|path| path.exists())
+            .collect()
+    }
+}
+
+/// A save waiting for confirmation, because it would overwrite files.
 pub struct OverwritePending {
-    pub csv_path: PathBuf,
-    pub screenshot_path: Option<PathBuf>,
-    pub snapshot: CsvSnapshot,
+    pub paths: ExportPaths,
+    pub export: CsvExport,
 }
 
 /// CSV export state: Quick Snapshot config + transient save status.
@@ -219,20 +275,20 @@ pub struct CsvState {
     pub ultra_fast: bool,
     /// When true, saving CSV also saves a PNG screenshot beside it.
     pub save_with_screenshot: bool,
-    /// When true, export only the 2-row scalar variable block (no wave rows).
+    /// When true, save only the tables (`.vars.csv`), no wave.
     pub only_dataframes: bool,
-    /// When true, export only the wave table (no 2-row scalar block).
+    /// When true, save only the wave, no `.vars.csv`.
     pub only_wave: bool,
 
     /// Variables the filename template named last frame (descriptor indexes).
     pub watched_template_vars: Vec<usize>,
     /// Whether the settings window is open.
     pub show_settings: bool,
-    /// Receiver for the background CSV write thread's result.
-    pub save_rx: Option<std::sync::mpsc::Receiver<Result<PathBuf, String>>>,
+    /// Receiver for the background CSV write thread's result: the files written.
+    pub save_rx: Option<std::sync::mpsc::Receiver<Result<Vec<PathBuf>, String>>>,
     /// Receiver for the background PNG write.
     pub screenshot_save_rx: Option<std::sync::mpsc::Receiver<Result<PathBuf, String>>>,
-    /// Set when a Quick Snapshot would overwrite an existing file.
+    /// Set when a save would overwrite existing files.
     pub overwrite_pending: Option<OverwritePending>,
 }
 
@@ -337,58 +393,91 @@ mod template_tests {
         assert_eq!(vars, vec!["rotateValue.rpm", "injAmp"]);
     }
 
-    #[test]
-    fn write_csv_file_prepends_scalar_rows_and_supports_all_modes() {
-        let dir = std::env::temp_dir();
-        let pid = std::process::id();
-
-        // Both mode: 3 scalar columns followed by 2 wave columns (time + 1ch)
-        let both_path = dir.join(format!("scope2000_csv_both_{pid}.csv"));
-        let both = CsvSnapshot {
-            dataframe_vars: vec![
-                ("a".into(), Some(1.25)),
-                ("b".into(), None),
-                ("c".into(), Some(1500.0)),
-            ],
+    fn wave() -> CsvSnapshot {
+        CsvSnapshot {
             channel_names: vec!["ch1".into()],
             times: vec![0.0, 0.001],
             values: vec![vec![0.5, -0.5]],
-        };
-        write_csv_file(&both_path, &both).expect("write both csv");
-        let both_text = std::fs::read_to_string(&both_path).unwrap();
-        let _ = std::fs::remove_file(&both_path);
-        assert_eq!(
-            both_text.replace("\r\n", "\n"),
-            "a,b,c\n1.25,,1500\ntrigger_time_s,ch1\n0,0.5\n0.001,-0.5\n"
-        );
+        }
+    }
 
-        // Only Dataframes mode: 2 rows, no wave section
-        let df_path = dir.join(format!("scope2000_csv_df_{pid}.csv"));
-        let df_only = CsvSnapshot {
-            dataframe_vars: vec![("rpm".into(), Some(1499.75))],
-            channel_names: Vec::new(),
-            times: Vec::new(),
-            values: Vec::new(),
-        };
-        write_csv_file(&df_path, &df_only).expect("write df-only csv");
-        let df_text = std::fs::read_to_string(&df_path).unwrap();
-        let _ = std::fs::remove_file(&df_path);
-        assert_eq!(df_text.replace("\r\n", "\n"), "rpm\n1499.75\n");
+    fn var_row() -> VarRow {
+        use chrono::TimeZone;
+        let read_at = Local.with_ymd_and_hms(2026, 12, 24, 15, 8, 38).unwrap();
+        VarRow {
+            table: "Dataframe 1".into(),
+            read_at: Some(read_at + chrono::Duration::milliseconds(412)),
+            variable: "vdc".into(),
+            value: Some(310.5),
+        }
+    }
 
-        // Only Wave mode: no scalar rows
-        let wave_path = dir.join(format!("scope2000_csv_wave_{pid}.csv"));
-        let wave_only = CsvSnapshot {
-            dataframe_vars: Vec::new(),
-            channel_names: vec!["ch1".into()],
-            times: vec![0.0],
-            values: vec![vec![3.25]],
+    #[test]
+    fn wave_and_tables_are_plain_single_table_files() {
+        let path = std::env::temp_dir().join(format!("scope2000_csv_{}.csv", std::process::id()));
+        let read_back = || {
+            let text = std::fs::read_to_string(&path).unwrap();
+            let _ = std::fs::remove_file(&path);
+            text.replace("\r\n", "\n")
         };
-        write_csv_file(&wave_path, &wave_only).expect("write wave-only csv");
-        let wave_text = std::fs::read_to_string(&wave_path).unwrap();
-        let _ = std::fs::remove_file(&wave_path);
+        write_csv_file(&path, &wave()).expect("write wave");
+        assert_eq!(read_back(), "trigger_time_s,ch1\n0,0.5\n0.001,-0.5\n");
+
+        let unread = VarRow {
+            read_at: None,
+            variable: "cold".into(),
+            value: None,
+            ..var_row()
+        };
+        write_vars_csv(&path, &[var_row(), unread]).expect("write tables");
         assert_eq!(
-            wave_text.replace("\r\n", "\n"),
-            "trigger_time_s,ch1\n0,3.25\n"
+            read_back(),
+            "table,read_at,variable,value\n\
+             Dataframe 1,2026-12-24 15:08:38.412,vdc,310.5\n\
+             Dataframe 1,,cold,\n"
         );
+    }
+
+    #[test]
+    fn files_of_one_save_share_their_name() {
+        let path = |name: &str| Some(PathBuf::from(name));
+        let both = CsvExport {
+            wave: Some(wave()),
+            vars: vec![var_row()],
+        };
+        // A dot in the name is not an extension.
+        assert_eq!(
+            ExportPaths::new("run_1.25A.csv".into(), &both, true),
+            ExportPaths {
+                wave: path("run_1.25A.csv"),
+                vars: path("run_1.25A.vars.csv"),
+                screenshot: path("run_1.25A.png"),
+            }
+        );
+        let only_wave = CsvExport {
+            wave: Some(wave()),
+            vars: Vec::new(),
+        };
+        assert_eq!(
+            ExportPaths::new("run.csv".into(), &only_wave, false),
+            ExportPaths {
+                wave: path("run.csv"),
+                ..Default::default()
+            }
+        );
+        let only_tables = CsvExport {
+            wave: None,
+            vars: vec![var_row()],
+        };
+        for (chosen, screenshot) in [("run.vars.csv", "run.png"), ("run_1.2.csv", "run_1.2.png")] {
+            assert_eq!(
+                ExportPaths::new(chosen.into(), &only_tables, true),
+                ExportPaths {
+                    wave: None,
+                    vars: path(chosen),
+                    screenshot: path(screenshot),
+                }
+            );
+        }
     }
 }

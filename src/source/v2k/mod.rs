@@ -6,6 +6,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
+use chrono::Local;
 
 use self::codec::{Frame, FrameDecoder};
 use self::transport::ByteTransport;
@@ -572,6 +573,7 @@ impl Session {
                         indexes: reads.iter().map(|read| read.descriptor_index).collect(),
                         values,
                         target,
+                        received_at: Local::now(),
                     },
                 );
             }
@@ -780,6 +782,7 @@ impl Session {
                 SourceEvent::Blocks {
                     mode: ScopeMode::Stream,
                     blocks: batch.blocks,
+                    received_at: Local::now(),
                 },
             );
         }
@@ -832,6 +835,7 @@ impl Session {
                     capture_id: capture.capture_id,
                     trigger_tick: capture.trigger_tick,
                     blocks: capture.finish(),
+                    received_at: Local::now(),
                 },
             );
         }

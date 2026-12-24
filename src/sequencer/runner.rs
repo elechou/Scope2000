@@ -1163,7 +1163,6 @@ mod tests {
                     }
                     SeqRequest::Capture { reply } => {
                         let _ = reply.send(Ok(CsvSnapshot {
-                            dataframe_vars: Vec::new(),
                             channel_names: vec!["iq_ref".into()],
                             times: vec![0.0, 0.001],
                             values: vec![vec![0.5, 1.5]],

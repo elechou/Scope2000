@@ -86,6 +86,13 @@ writes and Controller edits refresh all tables. A periodic read that is still
 unanswered holds back the next one, so a slow link skips refreshes instead of
 queueing them.
 
+Saving data writes up to three files with one name. `x.csv` holds the wave, in
+the same format as a script's `save_csv()`. `x.vars.csv` has one line per table
+and variable (`table,read_at,variable,value`): the tables as they are shown,
+each value with the time it arrived from the device, plus a `Wave` line with the
+arrival time of the wave. `x.png` is the optional screenshot. Existing files are
+only replaced after a confirmation.
+
 A variable that the connected firmware no longer publishes keeps its place,
 shown in red, until the variable returns or is cleared from the Variable List.
 

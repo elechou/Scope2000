@@ -1928,9 +1928,10 @@ pub fn show_variables(
                             value_btn_resp =
                                 Some(if let Some(descriptor_index) = w.descriptor_index {
                                     let view = InspectorView::Controller;
-                                    let text = inspector
-                                        .shown(view, descriptor_index)
-                                        .map_or_else(|| "—".to_owned(), format_short_value);
+                                    let text = inspector.shown(view, descriptor_index).map_or_else(
+                                        || "—".to_owned(),
+                                        |reading| format_short_value(reading.value),
+                                    );
                                     value_cell_button(
                                         ui,
                                         &text,
@@ -2313,6 +2314,8 @@ pub fn show_variables(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::Local;
+
     use crate::source::{ReadTarget, VarDescriptor, VarType};
     use crate::variable::ViewSchedule;
     use crate::variable::test_support::{param, param_of, read_only, system};
@@ -2443,14 +2446,29 @@ mod tests {
         }]);
         let flashed_at = |state: &InspectorState| state.views[&view][&1].flashed_at;
         let initial = vec![1f32.to_bits(), 2f32.to_bits()];
-        state.update_values(&[0, 1], initial.clone(), &ReadTarget::AllViews);
-        state.update_values(&[0, 1], initial, &ReadTarget::AllViews);
+        state.update_values(
+            &[0, 1],
+            initial.clone(),
+            &ReadTarget::AllViews,
+            Local::now(),
+        );
+        state.update_values(&[0, 1], initial, &ReadTarget::AllViews, Local::now());
         assert_eq!(flashed_at(&state), None);
         run(vec![], &mut state);
 
-        state.update_values(&[1], vec![3f32.to_bits()], &ReadTarget::AllViews);
+        state.update_values(
+            &[1],
+            vec![3f32.to_bits()],
+            &ReadTarget::AllViews,
+            Local::now(),
+        );
         let start = flashed_at(&state).unwrap();
-        state.update_values(&[1], vec![3f32.to_bits()], &ReadTarget::AllViews);
+        state.update_values(
+            &[1],
+            vec![3f32.to_bits()],
+            &ReadTarget::AllViews,
+            Local::now(),
+        );
         assert_eq!(flashed_at(&state), Some(start));
         let set_flash = |state: &mut InspectorState, at| {
             let vars = state.views.get_mut(&view).unwrap();
@@ -2775,7 +2793,12 @@ mod tests {
         let ctx = egui::Context::default();
         let mut inspector = InspectorState::default();
         inspector.set_descriptors(vec![param("ctrlModeCmd")]);
-        inspector.update_values(&[0], vec![3f32.to_bits()], &ReadTarget::AllViews);
+        inspector.update_values(
+            &[0],
+            vec![3f32.to_bits()],
+            &ReadTarget::AllViews,
+            Local::now(),
+        );
         inspector.watch_vars.push(WatchEntry {
             var_name: "ctrlModeCmd".into(),
             descriptor_index: Some(0),
@@ -3231,7 +3254,12 @@ mod tests {
         let mut inspector = InspectorState::default();
         let vars = vec![param("live.var")];
         inspector.set_descriptors(vars);
-        inspector.update_values(&[0], vec![7.5f32.to_bits()], &ReadTarget::AllViews);
+        inspector.update_values(
+            &[0],
+            vec![7.5f32.to_bits()],
+            &ReadTarget::AllViews,
+            Local::now(),
+        );
         inspector.watch_vars.push(WatchEntry {
             var_name: "live.var".into(),
             descriptor_index: Some(0),
@@ -3295,7 +3323,7 @@ mod tests {
             &["gain".into(), "speed".into(), "sys_state".into()]
         ));
         let values = [1f32, 2f32, 3f32].map(f32::to_bits).to_vec();
-        state.update_values(&[0, 1, 2], values, &ReadTarget::AllViews);
+        state.update_values(&[0, 1, 2], values, &ReadTarget::AllViews, Local::now());
 
         run(vec![], &mut state);
         let (out, _) = run(vec![], &mut state);
@@ -3344,7 +3372,12 @@ mod tests {
         let mut state = InspectorState::default();
         state.set_descriptors(vec![param("gain")]);
         assert!(insert_watch_names_at_row(&mut state, 0, &["gain".into()]));
-        state.update_values(&[0], vec![1f32.to_bits()], &ReadTarget::AllViews);
+        state.update_values(
+            &[0],
+            vec![1f32.to_bits()],
+            &ReadTarget::AllViews,
+            Local::now(),
+        );
         state.watch_vars[0].write_history = vec!["6".into()];
 
         run(vec![], &mut state);

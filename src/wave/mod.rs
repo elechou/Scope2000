@@ -226,6 +226,8 @@ pub struct WaveState {
     pub show_control_settings: bool,
     pub pane_vars_snapshot: Vec<String>,
     pub mode: ScopeMode,
+    /// When the newest samples now in the plots arrived.
+    pub frame_received_at: Option<chrono::DateTime<chrono::Local>>,
 }
 
 impl Default for WaveState {
@@ -242,6 +244,7 @@ impl Default for WaveState {
             show_control_settings: false,
             pane_vars_snapshot: Vec::new(),
             mode: ScopeMode::Off,
+            frame_received_at: None,
         }
     }
 }

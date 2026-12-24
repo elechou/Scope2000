@@ -230,9 +230,11 @@ impl ScopeApp {
                     indexes,
                     values,
                     target,
+                    received_at,
                 } => {
                     self.watch_read_answered(&indexes);
-                    self.inspector.update_values(&indexes, values, &target);
+                    self.inspector
+                        .update_values(&indexes, values, &target, received_at);
                     self.seq_on_values(&indexes);
                     self.log.push(
                         LogLevel::Debug,
@@ -332,7 +334,9 @@ impl ScopeApp {
                     capture_id,
                     trigger_tick,
                     blocks,
+                    received_at,
                 } => {
+                    self.wave.frame_received_at = Some(received_at);
                     let tick_hz = self.hardware.info.as_ref().map_or(1, |info| info.tick_hz);
                     let mut frame_blocks = blocks;
                     redraw_capture_frame(
@@ -346,7 +350,11 @@ impl ScopeApp {
                     );
                     self.rearm_capture(capture_id);
                 }
-                SourceEvent::Blocks { mode, mut blocks } => {
+                SourceEvent::Blocks {
+                    mode,
+                    mut blocks,
+                    received_at,
+                } => {
                     let tick_hz = self.hardware.info.as_ref().map_or(1, |info| info.tick_hz);
                     self.wave.mode = mode;
                     match mode {
@@ -364,6 +372,9 @@ impl ScopeApp {
                                 }
                                 true
                             });
+                            if !blocks.is_empty() {
+                                self.wave.frame_received_at = Some(received_at);
+                            }
                             for error in self.plot_data.append_blocks(
                                 &blocks,
                                 &self.wave.binding,

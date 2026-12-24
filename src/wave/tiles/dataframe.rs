@@ -751,9 +751,9 @@ impl<'a> MyTilesDelegate<'a> {
                                     if let Some(index) = descriptor_index {
                                         self.inspector
                                             .shown(view, index)
-                                            .map(|value| {
+                                            .map(|reading| {
                                                 format_dataframe_value(
-                                                    value,
+                                                    reading.value,
                                                     self.inspector.descriptors[index].var.ty,
                                                     float_decimals,
                                                     float_scientific,
@@ -1204,6 +1204,7 @@ mod tests {
                         &[0],
                         vec![1.2345f32.to_bits()],
                         &crate::source::ReadTarget::AllViews,
+                        chrono::Local::now(),
                     );
                     let output = frame(vec![], &mut pane, &mut inspector);
                     assert!(output.shapes.iter().any(|shape| matches!(
@@ -1975,6 +1976,7 @@ mod tests {
         theme::apply_theme(&ctx);
         let tile_id = TileId::from_u64(5);
         let all = crate::source::ReadTarget::AllViews;
+        let now = chrono::Local::now();
         let mut inspector = InspectorState::default();
         inspector.set_descriptors(vec![param("alpha")]);
         inspector.set_views(&[crate::variable::ViewSchedule {
@@ -1982,8 +1984,8 @@ mod tests {
             interval_ms: None,
             vars: vec![0],
         }]);
-        inspector.update_values(&[0], vec![1f32.to_bits()], &all);
-        inspector.update_values(&[0], vec![2f32.to_bits()], &all);
+        inspector.update_values(&[0], vec![1f32.to_bits()], &all, now);
+        inspector.update_values(&[0], vec![2f32.to_bits()], &all, now);
 
         let mut pane = ViewPane::new("Live", PaneKind::Dataframe);
         apply_dataframe_pick(&mut pane, 0, 0, &["alpha".into()]);

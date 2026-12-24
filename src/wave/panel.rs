@@ -737,7 +737,12 @@ pub fn show_csv_export(
     if csv.ultra_fast
         && let Some(preview) = filename_preview
     {
-        ui.label(egui::RichText::new(format!("{preview}.csv")).color(theme::TEXT_SUBDUED));
+        let extension = if csv.only_dataframes {
+            "vars.csv"
+        } else {
+            "csv"
+        };
+        ui.label(egui::RichText::new(format!("{preview}.{extension}")).color(theme::TEXT_SUBDUED));
     }
 
     // ---- Settings popup + Overwrite modal ----
@@ -789,12 +794,20 @@ fn show_csv_settings_popup(
                         ui.add_space(8.0);
                         if ui
                             .checkbox(&mut csv.only_dataframes, "Only Dataframes")
+                            .on_hover_text(
+                                "Save the Dataframes and the Variable Controller (.vars.csv), no wave",
+                            )
                             .changed()
                             && csv.only_dataframes
                         {
                             csv.only_wave = false;
                         }
-                        if ui.checkbox(&mut csv.only_wave, "Only Wave").changed() && csv.only_wave {
+                        if ui
+                            .checkbox(&mut csv.only_wave, "Only Wave")
+                            .on_hover_text("Save the wave (.csv), no .vars.csv next to it")
+                            .changed()
+                            && csv.only_wave
+                        {
                             csv.only_dataframes = false;
                         }
                     });

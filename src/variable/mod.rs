@@ -8,6 +8,8 @@ use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
+use chrono::{DateTime, Local};
+
 use crate::source::{CAL_READ_MAX, ParamWrite, ReadTarget, ValueRead, VarDescriptor};
 
 const VALUE_FLASH_DURATION: Duration = Duration::from_millis(800);
@@ -29,11 +31,18 @@ pub struct ViewSchedule {
     pub vars: Vec<usize>,
 }
 
+/// A value and when it arrived from the device.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Reading {
+    pub value: f64,
+    pub read_at: DateTime<Local>,
+}
+
 /// What a view currently shows for one variable.
 #[derive(Default, Clone, Copy)]
 struct ShownValue {
     /// `None` until the first reading taken for this view.
-    value: Option<f64>,
+    reading: Option<Reading>,
     flashed_at: Option<Instant>,
 }
 
@@ -102,9 +111,10 @@ pub struct InspectorState {
     pub history_panel: history::HistoryPanel,
     /// Row whose value-write popup is currently open.
     pub active_write_popup: Option<usize>,
-    /// Newest value of each variable, whichever read it came from. The tables
-    /// show [`Self::shown`] instead.
-    pub values: Vec<Option<f64>>,
+    /// Newest reading of each variable, whichever read it came from; `None` if
+    /// the device never answered for it. The tables show [`Self::shown`]
+    /// instead.
+    latest: Vec<Option<Reading>>,
     /// Keyed by descriptor so a highlight follows the variable across rows.
     views: HashMap<InspectorView, HashMap<usize, ShownValue>>,
 }
@@ -114,7 +124,7 @@ impl InspectorState {
         self.entries = build_descriptor_tree_filtered(&descriptors, VarDescriptor::is_user);
         self.system_entries =
             build_descriptor_tree_filtered(&descriptors, |descriptor| !descriptor.is_user());
-        self.values = vec![None; descriptors.len()];
+        self.latest = vec![None; descriptors.len()];
         self.views.clear();
         self.descriptor_indices.clear();
         for (index, descriptor) in descriptors.iter().enumerate() {
@@ -180,9 +190,9 @@ impl InspectorState {
         self.descriptor_indices.contains_key(name)
     }
 
-    /// The last value read from the device, or `None` if it was never read.
-    pub fn measured(&self, index: usize) -> Option<f64> {
-        self.values.get(index).copied().flatten()
+    /// The newest reading from the device, or `None` if it was never read.
+    pub fn measured(&self, index: usize) -> Option<Reading> {
+        self.latest.get(index).copied().flatten()
     }
 
     /// Whether the variable accepts parameter writes. Everything else is
@@ -207,6 +217,7 @@ impl InspectorState {
     pub fn value_by_name(&self, name: &str) -> Option<f64> {
         self.index_by_name(name)
             .and_then(|index| self.measured(index))
+            .map(|reading| reading.value)
     }
 
     /// Declare which variables each view shows. Values already on screen stay.
@@ -230,8 +241,8 @@ impl InspectorState {
                     .vars
                     .iter()
                     .map(|&index| {
-                        let value = shown.and_then(|shown| shown.get(&index)).copied();
-                        (index, value.unwrap_or_default())
+                        let shown = shown.and_then(|shown| shown.get(&index)).copied();
+                        (index, shown.unwrap_or_default())
                     })
                     .collect();
                 (schedule.view, vars)
@@ -239,12 +250,12 @@ impl InspectorState {
             .collect();
     }
 
-    /// What `view` shows: the last value read for it or, until there is one,
-    /// the newest from any read.
-    pub fn shown(&self, view: InspectorView, index: usize) -> Option<f64> {
+    /// What `view` shows: the last reading taken for it or, until there is
+    /// one, the newest from any read.
+    pub fn shown(&self, view: InspectorView, index: usize) -> Option<Reading> {
         self.views
             .get(&view)
-            .and_then(|vars| vars.get(&index)?.value)
+            .and_then(|vars| vars.get(&index)?.reading)
             .or_else(|| self.measured(index))
     }
 
@@ -262,15 +273,22 @@ impl InspectorState {
 
     /// Store the values of a read, and show them in the views it was
     /// `target`ed at.
-    pub fn update_values(&mut self, indexes: &[usize], values: Vec<u32>, target: &ReadTarget) {
+    pub fn update_values(
+        &mut self,
+        indexes: &[usize],
+        values: Vec<u32>,
+        target: &ReadTarget,
+        read_at: DateTime<Local>,
+    ) {
         let now = Instant::now();
         for (&index, bits) in indexes.iter().zip(values.into_iter()) {
             let Some(descriptor) = self.descriptors.get(index) else {
                 continue;
             };
-            let Some(raw) = descriptor.var.ty.decode(&bits.to_le_bytes()) else {
+            let Some(value) = descriptor.var.ty.decode(&bits.to_le_bytes()) else {
                 continue;
             };
+            let reading = Reading { value, read_at };
             for (view, vars) in &mut self.views {
                 let targeted = match target {
                     ReadTarget::AllViews => true,
@@ -279,16 +297,16 @@ impl InspectorState {
                 if targeted && let Some(shown) = vars.get_mut(&index) {
                     // Compare bits: a steady NaN must not flash on every poll.
                     if shown
-                        .value
-                        .is_some_and(|old| old.to_bits() != raw.to_bits())
+                        .reading
+                        .is_some_and(|old| old.value.to_bits() != value.to_bits())
                     {
                         shown.flashed_at = Some(now);
                     }
-                    shown.value = Some(raw);
+                    shown.reading = Some(reading);
                 }
             }
-            if let Some(slot) = self.values.get_mut(index) {
-                *slot = Some(raw);
+            if let Some(latest) = self.latest.get_mut(index) {
+                *latest = Some(reading);
             }
         }
     }
@@ -575,6 +593,7 @@ fn insert_parts(entries: &mut Vec<DescriptorEntry>, parts: &[PathPart<'_>], inde
 /// Descriptors for tests that need a catalog but no device.
 #[cfg(test)]
 pub(crate) mod test_support {
+    use super::{InspectorState, Reading};
     use crate::source::{VarDescriptor, VarRef, VarType};
 
     fn descriptor(name: String, ty: VarType, kind: u16) -> VarDescriptor {
@@ -583,6 +602,17 @@ pub(crate) mod test_support {
             var: VarRef { addr: 0x1000, ty },
             kind,
             prescaler: 1,
+        }
+    }
+
+    impl InspectorState {
+        /// Pretend the device answered with `values`; `None` was never read.
+        pub fn set_latest(&mut self, values: &[Option<f64>]) {
+            let read_at = chrono::DateTime::UNIX_EPOCH.into();
+            self.latest = values
+                .iter()
+                .map(|value| value.map(|value| Reading { value, read_at }))
+                .collect();
         }
     }
 
