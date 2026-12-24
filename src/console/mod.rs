@@ -29,6 +29,8 @@ impl LogLevel {
 /// A single console log entry.
 #[derive(Debug, Clone)]
 pub struct LogEntry {
+    /// Increases with every entry, never reused.
+    pub id: u64,
     /// Wall-clock timestamp formatted as "YYYY-MM-DD, HH:MM:SS".
     pub time: String,
     pub level: LogLevel,
@@ -50,6 +52,7 @@ pub struct LogBuffer {
     /// Latest Notice/Warn/Error message, displayed in the status bar.
     pub status_message: Option<StatusMessage>,
     info_entries: usize,
+    next_id: u64,
 }
 
 impl Default for LogBuffer {
@@ -59,6 +62,7 @@ impl Default for LogBuffer {
             log_min_level: LogLevel::Info,
             status_message: None,
             info_entries: 0,
+            next_id: 0,
         }
     }
 }
@@ -79,7 +83,9 @@ impl LogBuffer {
         if level == LogLevel::Info {
             self.info_entries += 1;
         }
+        self.next_id += 1;
         self.logs.push_back(LogEntry {
+            id: self.next_id,
             time,
             level,
             message,

@@ -1,7 +1,12 @@
 use eframe::egui;
+use egui::text::{CCursor, CCursorRange, LayoutJob, TextFormat};
 
 use crate::console::{LogBuffer, LogLevel};
 use crate::theme;
+
+/// The console shows the newest entries up to this many, so that a flood of
+/// warnings cannot slow down the frame. The level filter reaches older ones.
+const MAX_SHOWN_ENTRIES: usize = 1000;
 
 /// Show the console log panel. `panel_resizing`: the user is dragging the
 /// panel's resize handle.
@@ -16,7 +21,11 @@ pub fn show(ui: &mut egui::Ui, log: &mut LogBuffer, panel_resizing: bool) {
             show_level_filter(ui, log, panel_resizing);
 
             let visible = log.visible_entry_count(log.log_min_level);
-            ui.weak(format!("{visible} entries"));
+            ui.weak(if visible > MAX_SHOWN_ENTRIES {
+                format!("{visible} entries (latest {MAX_SHOWN_ENTRIES} shown)")
+            } else {
+                format!("{visible} entries")
+            });
 
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
@@ -34,81 +43,130 @@ pub fn show(ui: &mut egui::Ui, log: &mut LogBuffer, panel_resizing: bool) {
     }
     let visible = if clear_clicked { 0 } else { visible };
 
-    let min = log.log_min_level;
-    let row_height = console_row_height(ui);
-
-    ui.scope(|ui| {
-        ui.spacing_mut().item_spacing.y = 0.0;
-        egui::ScrollArea::vertical()
-            .id_salt("console_scroll")
-            .stick_to_bottom(true)
-            .auto_shrink([false, false])
-            .show_rows(ui, row_height, visible.max(1), |ui, row_range| {
-                if visible == 0 {
-                    show_empty_entry(ui, row_height);
-                } else {
-                    for entry in log
-                        .visible_entries(min)
-                        .skip(row_range.start)
-                        .take(row_range.len())
-                    {
-                        show_entry(ui, entry, row_height);
-                    }
-                }
-            });
-    });
+    egui::ScrollArea::vertical()
+        .id_salt("console_scroll")
+        .stick_to_bottom(true)
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            if visible == 0 {
+                ui.weak("No log entries yet");
+            } else {
+                show_entries(ui, log, visible);
+            }
+        });
 }
 
-fn show_empty_entry(ui: &mut egui::Ui, row_height: f32) {
-    let (rect, _) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), row_height),
-        egui::Sense::hover(),
-    );
-    paint_entry_text(ui, rect, [("No log entries yet", theme::TEXT_SUBDUED)]);
-}
-
-fn show_entry(ui: &mut egui::Ui, entry: &crate::console::LogEntry, row_height: f32) {
-    let color = match entry.level {
-        LogLevel::Error => theme::RED,
-        LogLevel::Warn => theme::YELLOW,
-        LogLevel::Notice => theme::GREEN,
-        LogLevel::Debug => theme::TEXT_SUBDUED,
-        LogLevel::Info => theme::TEXT_DEFAULT,
+/// Show the entries as one read-only text: long lines wrap, and a selection can
+/// span entries and be copied.
+fn show_entries(ui: &mut egui::Ui, log: &LogBuffer, visible: usize) {
+    let text = ConsoleText::new(ui, log, visible);
+    let id = ui.make_persistent_id("console_text");
+    text.restore_selection(ui.ctx(), id);
+    let mut layouter = |ui: &egui::Ui, _: &dyn egui::TextBuffer, wrap_width: f32| {
+        let mut job = text.job.clone();
+        job.wrap.max_width = wrap_width;
+        ui.fonts_mut(|fonts| fonts.layout_job(job))
     };
-    let (rect, _) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), row_height),
-        egui::Sense::hover(),
-    );
-    let time = format!("[{}]", entry.time);
-    paint_entry_text(
-        ui,
-        rect,
-        [
-            (time.as_str(), theme::TEXT_SUBDUED),
-            (entry.level.label(), color),
-            (entry.message.as_str(), color),
-        ],
-    );
+    let output = egui::TextEdit::multiline(&mut text.job.text.as_str())
+        .id(id)
+        .frame(egui::Frame::NONE)
+        .desired_width(f32::INFINITY)
+        .desired_rows(1)
+        .layouter(&mut layouter)
+        .show(ui);
+    text.save_selection(ui.ctx(), id, output.state.cursor.char_range());
 }
 
-fn paint_entry_text<'a>(
-    ui: &egui::Ui,
-    rect: egui::Rect,
-    segments: impl IntoIterator<Item = (&'a str, egui::Color32)>,
-) {
-    if !ui.is_rect_visible(rect) {
-        return;
+struct ConsoleText {
+    job: LayoutJob,
+    /// `(entry id, index of its first character)`, both ascending.
+    entries: Vec<(u64, usize)>,
+}
+
+/// A character as `(entry id, offset within that entry)`. Unlike a plain index
+/// it survives older entries being dropped and a change of the level filter.
+type TextAnchor = (u64, usize);
+
+impl ConsoleText {
+    fn new(ui: &egui::Ui, log: &LogBuffer, visible: usize) -> Self {
+        let format = |color| TextFormat {
+            font_id: egui::TextStyle::Body.resolve(ui.style()),
+            color,
+            line_height: Some(console_row_height(ui)),
+            ..Default::default()
+        };
+        let mut job = LayoutJob::default();
+        let mut entries = Vec::new();
+        let mut chars = 0;
+        let mut append = |text: &str, color| {
+            job.append(text, 0.0, format(color));
+            chars += text.chars().count();
+            chars
+        };
+        let mut start = 0;
+        for entry in log
+            .visible_entries(log.log_min_level)
+            .skip(visible.saturating_sub(MAX_SHOWN_ENTRIES))
+        {
+            let color = match entry.level {
+                LogLevel::Error => theme::RED,
+                LogLevel::Warn => theme::YELLOW,
+                LogLevel::Notice => theme::GREEN,
+                LogLevel::Debug => theme::TEXT_SUBDUED,
+                LogLevel::Info => theme::TEXT_DEFAULT,
+            };
+            if !entries.is_empty() {
+                start = append("\n", color);
+            }
+            entries.push((entry.id, start));
+            append(&format!("[{}] ", entry.time), theme::TEXT_SUBDUED);
+            append(&format!("{} {}", entry.level.label(), entry.message), color);
+        }
+        Self { job, entries }
     }
 
-    let mut painter = ui.painter().clone();
-    painter.set_clip_rect(rect.intersect(ui.clip_rect()));
-    let font_id = egui::TextStyle::Body.resolve(ui.style());
-    let mut x = rect.left();
-    for (text, color) in segments {
-        let galley = painter.layout_no_wrap(text.to_owned(), font_id.clone(), color);
-        let pos = snap_pos_to_pixels(ui, egui::pos2(x, rect.center().y - galley.size().y * 0.5));
-        painter.galley(pos, galley.clone(), color);
-        x += galley.size().x + 8.0;
+    fn anchor(&self, index: usize) -> Option<TextAnchor> {
+        let next = self.entries.partition_point(|&(_, start)| start <= index);
+        let (id, start) = self.entries[next.checked_sub(1)?];
+        Some((id, index - start))
+    }
+
+    fn index(&self, (id, offset): TextAnchor) -> Option<usize> {
+        let at = self.entries.binary_search_by_key(&id, |e| e.0).ok()?;
+        Some(self.entries[at].1 + offset)
+    }
+
+    fn save_selection(&self, ctx: &egui::Context, id: egui::Id, range: Option<CCursorRange>) {
+        let anchors = range.and_then(|range| {
+            Some([
+                self.anchor(range.primary.index.0)?,
+                self.anchor(range.secondary.index.0)?,
+            ])
+        });
+        ctx.data_mut(|data| data.insert_temp(id.with("anchors"), anchors));
+    }
+
+    /// Move the selection to where its text is now.
+    fn restore_selection(&self, ctx: &egui::Context, id: egui::Id) {
+        let anchors: Option<[TextAnchor; 2]> =
+            ctx.data(|data| data.get_temp(id.with("anchors"))).flatten();
+        if let Some([primary, secondary]) = anchors
+            && let Some(mut state) = egui::text_edit::TextEditState::load(ctx, id)
+        {
+            let range =
+                self.index(primary)
+                    .zip(self.index(secondary))
+                    .map(|(primary, secondary)| CCursorRange {
+                        primary: CCursor::new(primary),
+                        secondary: CCursor::new(secondary),
+                        h_pos: None,
+                    });
+            let ends = |range: Option<CCursorRange>| range.map(|r| (r.primary, r.secondary));
+            if ends(range) != ends(state.cursor.char_range()) {
+                state.cursor.set_char_range(range);
+                state.store(ctx, id);
+            }
+        }
     }
 }
 
@@ -296,4 +354,108 @@ fn snap_pos_to_pixels(ui: &egui::Ui, pos: egui::Pos2) -> egui::Pos2 {
 fn ceil_to_pixels(ui: &egui::Ui, value: f32) -> f32 {
     let pixels_per_point = ui.ctx().pixels_per_point();
     (value * pixels_per_point).ceil() / pixels_per_point
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Event, pos2, vec2};
+
+    const WIDTH: f32 = 400.0;
+
+    struct Console {
+        ctx: egui::Context,
+        log: LogBuffer,
+        time: f64,
+    }
+
+    impl Console {
+        fn new() -> Self {
+            let ctx = egui::Context::default();
+            theme::setup_fonts_and_icons(&ctx);
+            theme::apply_theme(&ctx);
+            let log = LogBuffer::default();
+            Self { ctx, log, time: 0. }
+        }
+
+        fn frame(&mut self, events: Vec<Event>) -> egui::FullOutput {
+            self.time += 1.0;
+            let input = egui::RawInput {
+                time: Some(self.time),
+                screen_rect: Some(egui::Rect::from_min_size(pos2(0., 0.), vec2(WIDTH, 300.))),
+                events,
+                ..Default::default()
+            };
+            let mut out = self.ctx.run_ui(input, |ui| show(ui, &mut self.log, false));
+            out.textures_delta.clear();
+            out
+        }
+
+        fn copy(&mut self) -> Option<String> {
+            let out = self.frame(vec![Event::Copy]);
+            out.platform_output
+                .commands
+                .into_iter()
+                .find_map(|c| match c {
+                    egui::OutputCommand::CopyText(text) => Some(text),
+                    _ => None,
+                })
+        }
+    }
+
+    fn log_text(out: &egui::FullOutput) -> egui::epaint::TextShape {
+        let find = |s: &egui::epaint::ClippedShape| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text().starts_with("[") => Some(t.clone()),
+            _ => None,
+        };
+        out.shapes.iter().find_map(find).expect("log text")
+    }
+
+    #[test]
+    fn long_entries_wrap_inside_the_panel() {
+        let mut console = Console::new();
+        console.log.push(LogLevel::Info, "word ".repeat(60));
+        console.log.push(LogLevel::Error, "x".repeat(300));
+        console.frame(vec![]);
+        let text = log_text(&console.frame(vec![]));
+        assert!(text.galley.rows.len() > 6);
+        assert!(text.visual_bounding_rect().right() <= WIDTH);
+    }
+
+    #[test]
+    fn selection_spans_entries_and_stays_on_its_text() {
+        let mut console = Console::new();
+        for word in ["first", "second", "third"] {
+            console.log.push(LogLevel::Info, word.into());
+        }
+        console.frame(vec![]);
+        let text = log_text(&console.frame(vec![]));
+        let at = |word: &str| {
+            let index = text.galley.text().find(word).unwrap();
+            let rect = text.galley.pos_from_cursor(CCursor::new(index));
+            rect.center() + text.pos.to_vec2()
+        };
+        let button = |pos, pressed| Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        let (from, to) = (at("second"), at("third"));
+        console.frame(vec![Event::PointerMoved(from), button(from, true)]);
+        console.frame(vec![Event::PointerMoved(to)]);
+        console.frame(vec![button(to, false)]);
+        let copied = console.copy().expect("copied text");
+        assert!(copied.starts_with("second\n["), "{copied:?}");
+        assert!(copied.ends_with("INF "), "{copied:?}");
+
+        // New entries, and an older one being dropped, leave it where it was.
+        console.log.push(LogLevel::Info, "fourth".into());
+        console.log.logs.pop_front();
+        assert_eq!(console.copy(), Some(copied));
+
+        // Its own entry is gone: nothing is left to copy.
+        console.log.logs.pop_front();
+        assert_eq!(console.copy(), None);
+    }
 }
